@@ -8,6 +8,9 @@ mkdir -p "$dir"
 curl -fsSL --retry 3 -o "$dir/blood.tar.gz" "$url"
 echo "$sum  $dir/blood.tar.gz" | sha256sum -c -
 tar -xzf "$dir/blood.tar.gz" -C "$dir"
-bin=$(dirname "$(find "$dir" -type f -name blood -path '*bin*' | head -n1)")
+# The program sits at the top of the archive, not in a bin folder.
+exe=$(find "$dir" -type f -name blood | head -n1)
+[ -n "$exe" ] || { echo "blood is missing from the archive" >&2; exit 1; }
+bin=$(dirname "$exe")
 "$bin/blood" --version
 if [ -n "${GITHUB_PATH:-}" ]; then echo "$bin" >> "$GITHUB_PATH"; fi
