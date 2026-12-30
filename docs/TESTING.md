@@ -40,9 +40,12 @@ Measured on 30 December 2026 with Windows 11, Blood 0.0.28, Git 2.56.1, npm-pack
 
 These are samples, not a proof.
 
+On Linux (Ubuntu 24.04), every push runs the 46 unit tests, builds the command-line app, and scans and fixes the example project. This passes. The comparisons above have only been run on Windows.
+
 ## Not tested yet
 
-* Linux and macOS
+* The comparisons with Git, Docker and npm on Linux
+* macOS
 * A real `docker build`
 * Symlinks, unreadable folders and a fix that is interrupted
 * The playground on a real phone
