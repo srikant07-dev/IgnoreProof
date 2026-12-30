@@ -1,0 +1,146 @@
+namespace npmoracle
+
+// Compare npm decisions with `npm pack --dry-run --ignore-scripts` on real files.
+// Usage: npmoracle WORK NPM_CLI SEED PACKAGES. WORK must not exist yet.
+
+struct Bad { message: str }
+
+struct Random { state: u64 }
+
+fn next(mut r: Random, n: u64) -> u64 {
+    r.state = (r.state * 48271) % 2147483647
+    (r.state / 7) % n
+}
+
+fn pick(mut r: Random, items: [str]) -> str { items[next(mut r, items.len())].clone() }
+
+fn rules(mut r: Random) -> str {
+    let out = ""
+    for _ in 0..next(mut r, 4) + 1 {
+        if next(mut r, 4) == 0 { out.push("!") }
+        out.push(pick(mut r, ["*.log", "lib", "/lib", "lib/", "src/*.js", "docs/**", "**/test", "*.md", "a.*", "/dist", "dist/", ".env*", "secret.json", "*", "lib/*", "src/lib", "lib/**", "docs/.env", "**/lib/**", ".*", "README.md", "t?st", "[ab].js"]))
+        out.push("\n")
+    }
+    out
+}
+
+fn quoted(mut r: Random, items: [str], count: u64) -> str {
+    let out: Vec<str> = []
+    for _ in 0..count {
+        let v = pick(mut r, items)
+        out.push("\"$v\"")
+    }
+    std.text.join(out, ",")
+}
+
+fn manifest(mut r: Random, i: u64) -> str {
+    let parts: Vec<str> = ["\"name\":\"pkg$i\"", "\"version\":\"1.0.0\""]
+    if next(mut r, 2) == 0 {
+        let n = next(mut r, 4)
+        parts.push("\"files\":[${quoted(mut r, ["lib", "/lib", "lib/", "dist", "src/*.js", "*.md", "docs/**", "!lib/test", "!**/*.log", "./src", "a.js", "**/a.js", "lib/*", "test", "lib/a.js", "lib/test/b.js", "/src/a.js", "docs", "!docs/**", "!lib/**"], n)}]")
+    }
+    if next(mut r, 3) == 0 { parts.push("\"main\":${quoted(mut r, ["index.js", "lib/a.js", "./dist/a.js", "src/b.js", "lib/test/a.js", "lib/x.orig"], 1)}") }
+    if next(mut r, 4) == 0 { parts.push("\"bin\":${quoted(mut r, ["src/a.js", "./lib/b.js"], 1)}") }
+    let inner = std.text.join(parts, ",")
+    let open = "{"
+    "$open$inner}\n"
+}
+
+fn write(path: str, text: str) needs { std.sys.Fs } fails { Bad } {
+    std.sys.write_text(path, text) catch { std.sys.IoError { .. } => { fail Bad { message: "cannot write $path" } } }
+}
+
+struct Pack { root: str, manifest: str, npm: Vec<core.Rule>, git: Vec<core.Rule>, has_npm: bool, files: Vec<str> }
+
+fn build(work: str, mut r: Random, i: u64) -> Pack needs { std.sys.Fs } fails { Bad } {
+    let root = "$work/p$i"
+    let p = Pack { root: root.clone(), manifest: manifest(mut r, i), npm: [], git: [], has_npm: next(mut r, 2) == 0, files: ["package.json"] }
+    let dirs: Vec<str> = ["", "lib", "src", "docs", "dist", "test", "lib/test", "src/lib", "docs/a", "node_modules/x", "lib/node_modules/y"]
+    for d in dirs {
+        std.sys.Fs.make_dir_all("$root/$d") catch { std.sys.IoError { .. } => { fail Bad { message: "cannot create $root/$d" } } }
+        for name in ["a.js", "b.js", "index.js", "a.log", "README.md", "readme.txt", "LICENSE", "notes.md", ".env", ".env.local", "secret.json", "x.orig", ".npmrc", "package-lock.json", "copying", "Changelog.md", ".DS_Store", "._a", "npm-debug.log"] {
+            if next(mut r, 3) == 0 { continue }
+            p.files.push(if d.is_empty() { name.clone() } else { "$d/$name" })
+        }
+    }
+    for f in p.files { write("$root/$f", "x")? }
+    write("$root/package.json", p.manifest)?
+    if p.has_npm {
+        let text = rules(mut r)
+        write("$root/.npmignore", text)?
+        p.npm = gitignore.parse(text, ".npmignore", "")
+        p.files.push(".npmignore")
+    }
+    if next(mut r, 2) == 0 {
+        let text = rules(mut r)
+        write("$root/.gitignore", text)?
+        p.git = gitignore.parse(text, ".gitignore", "")
+        p.files.push(".gitignore")
+    }
+    if next(mut r, 3) == 0 {
+        let text = rules(mut r)
+        write("$root/lib/.npmignore", text)?
+        for x in gitignore.parse(text, "lib/.npmignore", "lib") { p.npm.push(x.clone()) }
+        p.files.push("lib/.npmignore")
+    }
+    p
+}
+
+fn compare(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Bad } {
+    if args.len() != 4 { fail Bad { message: "usage: npmoracle WORK NPM_CLI SEED PACKAGES" } }
+    if std.sys.Fs.exists(args[0]) ?? true { fail Bad { message: "${args[0]} already exists" } }
+    let r = Random { state: std.num.parse_u64(args[2]) ?? 1 }
+    let packs: Vec<Pack> = []
+    for i in 0..(std.num.parse_u64(args[3]) ?? 0) { packs.push(build(args[0], mut r, i)?) }
+    // Several folders per process keep npm's start-up cost low.
+    let commands: Vec<std.sys.Command> = []
+    let i: u64 = 0
+    while i < packs.len() {
+        let c = std.sys.command("node")
+        for a in [args[1].clone(), "pack", "--dry-run", "--json", "--ignore-scripts", "--offline", "--loglevel=error"] { c.args.push(a.clone()) }
+        for j in i..std.num.min(i + 10, packs.len()) { c.args.push(packs[j].root.clone()) }
+        commands.push(move c)
+        i += 10
+    }
+    let outputs = std.sys.run_batch(commands, 4) catch { std.sys.IoError { path, .. } => { fail Bad { message: "cannot run $path" } } }
+    let total: u64 = 0
+    let packed: u64 = 0
+    let wrong: u64 = 0
+    for b in 0..outputs.len() {
+        let doc: std.json.Value = std.json.Value.parse(outputs[b].stdout) ?? .Null
+        for j in b * 10..std.num.min(b * 10 + 10, packs.len()) {
+            let p = packs[j]
+            let item: std.json.Value = if doc.is_array() { doc.at(j - b * 10) ?? .Null } else { doc.get("pkg$j") ?? .Null }
+            let list: std.json.Value = item.get("files") ?? .Null
+            if !list.is_array() { fail Bad { message: "npm gave no file list for p$j: ${outputs[b].stderr}" } }
+            let theirs: Set<str> = Set.new()
+            for k in 0..list.len() {
+                let entry: std.json.Value = list.at(k) ?? .Null
+                let name: std.json.Value = entry.get("path") ?? .Null
+                let _ = theirs.insert(name.as_str() ?? "")
+            }
+            for f in p.files {
+                total += 1
+                let d = npmignore.decide(p.npm, p.git, p.manifest, p.has_npm, f)
+                let kept = theirs.contains(f)
+                if kept { packed += 1 }
+                if d.ignored == kept {
+                    wrong += 1
+                    if wrong <= 25 { std.sys.Stdio.eprintln("NPM p$j '$f' npm_packs=$kept ours_packs=${!d.ignored} :: ${d.trace.trim().replace("\n", " / ")}") }
+                }
+            }
+        }
+    }
+    let line = "seed=${args[2]} packages=${packs.len()} npm_compared=$total npm_packed=$packed npm_mismatches=$wrong\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line)) catch { std.sys.IoError { .. } => { fail Bad { message: "cannot write output" } } }
+    if wrong > 0 { 1 } else { 0 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { compare(std.os.args())? } catch { Bad { message } => {
+            std.sys.Stdio.eprintln("npmoracle: $message")
+            2
+        } }
+    }
+}

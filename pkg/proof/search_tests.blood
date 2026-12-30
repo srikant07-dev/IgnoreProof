@@ -1,0 +1,144 @@
+namespace proof
+
+priv fn compare(g: str, d: str) -> Result {
+    check(gitignore.parse(g, ".gitignore", ""), dockerignore.parse(d, ".dockerignore"))
+}
+
+test "proof exhausts equivalent root patterns with different syntax" {
+    assert compare("", "").status == "PROVEN_EQUIVALENT"
+    assert compare("/foo", "foo").status == "PROVEN_EQUIVALENT"
+    assert compare("/x*/y?", "/x*/y?").status == "PROVEN_EQUIVALENT"
+    assert compare("a/b\n!a/b", "").status == "PROVEN_EQUIVALENT"
+    assert compare("*\n!*/file", "*").status == "PROVEN_EQUIVALENT"
+    assert compare("/*\n!/a", "*\n!a").status == "PROVEN_EQUIVALENT"
+}
+
+test "proof distinguishes basename rules and finds shortest path" {
+    assert compare("foo", "foo").path == "a/foo"
+    assert compare("*.log", "*.log").path == "a/.log"
+    assert compare("foo/", "foo").path == "foo"
+    assert compare("file*", "").path == "file"
+    assert compare("/a", "b").path == "a"
+    assert compare("/a?b", "").path == "aab"
+    assert compare("/a*b", "").path == "ab"
+    assert compare("/a*b", "ab").path == "aab"
+    assert compare("/a?b", "a*b").path == "ab"
+    assert compare("/a*/b", "").path == "a/b"
+}
+
+test "proof handles directory pruning and Docker exceptions in order" {
+    assert compare("/a\n!a/b", "a\n!a/b").path == "a/b"
+    assert compare("/a\n!a/b", "a\n!a/b\na").status == "PROVEN_EQUIVALENT"
+    assert compare("/a/b/", "").path == "a/b/a"
+    assert compare("/a/b/", "a/b").path == "a/b"
+    assert compare("/a\n!/a", "a").path == "a"
+    assert compare("/a\n!/a/", "a").path == "a/a"
+}
+
+test "proof excludes invalid path components" {
+    assert compare("/.git", "").status == "PROVEN_EQUIVALENT"
+    assert compare("/.", "").status == "PROVEN_EQUIVALENT"
+    assert compare("/..", "").status == "PROVEN_EQUIVALENT"
+    assert compare("/.git*", "").path == ".gita"
+    assert compare("/.?*", "").path == ".a"
+}
+
+test "proof refuses out-of-domain rules and stops at budget" {
+    assert compare("a/**/b", "a/**/b").status == "INCONCLUSIVE"
+    assert compare("logs/**", "logs/**").status == "INCONCLUSIVE"
+    assert compare("", "**logs").status == "INCONCLUSIVE"
+    assert compare("/abc", "a[bc]").status == "INCONCLUSIVE"
+    assert compare("é", "").status == "INCONCLUSIVE"
+    assert check(gitignore.parse("a", "sub/.gitignore", "sub"), []).status == "INCONCLUSIVE"
+    assert check_limited([], [], 0).status == "INCONCLUSIVE"
+}
+
+// Independently enumerate 100 distinct subsets on each side. Every rule is a
+// root-anchored literal of depth one. Any mismatch on descendants requires the
+// same mismatch on a shorter path in the dictionary. Testing membership in the
+// dictionary is therefore complete for this bounded model, without a matcher.
+priv fn subset(n: u64, names: [str]) -> str {
+    let rules = ""
+    let bit: u64 = 1
+    for name in names {
+        if (n & bit) != 0 {
+            rules.push("/$name\n")
+        }
+        bit *= 2
+    }
+    return rules
+}
+
+priv fn first_difference(left: u64, right: u64, names: [str]) -> str {
+    let bit: u64 = 1
+    for name in names {
+        if (left & bit) != (right & bit) {
+            return name.clone()
+        }
+        bit *= 2
+    }
+    return ""
+}
+
+test "proof bounded enumeration of 10000 ordered rule set pairs" {
+    let names: Vec<str> = ["a", "b", "aa", "ab", "ba", "bb", "aaa"]
+    for i in 0..100 {
+        let git = gitignore.parse(subset(i, names), ".gitignore", "")
+        for j in 0..100 {
+            let docker = dockerignore.parse(subset(j, names), ".dockerignore")
+            let result = check(git, docker)
+            let expected = first_difference(i, j, names)
+            assert result.path == expected
+            if expected.is_empty() {
+                assert result.status == "PROVEN_EQUIVALENT"
+            } else {
+                assert result.status == "COUNTEREXAMPLE"
+            }
+        }
+    }
+}
+
+test "proof covers a leading double star" {
+    assert compare("logs", "**/logs").status == "PROVEN_EQUIVALENT"
+    assert compare("*.log", "**/*.log").status == "PROVEN_EQUIVALENT"
+    assert compare("**/a/b", "**/a/b").status == "PROVEN_EQUIVALENT"
+    assert compare("a/b", "**/a/b").path == "a/a/b"
+    assert compare("**/a/a", "a/a").path == "b/a/a"
+    assert compare("**/a/a/b", "a/a/b").path == "a/a/a/b"
+    assert compare("logs/", "**/logs").path == "logs"
+    assert compare("env*\n!env.x", "**/env*\n!**/env.x").path == "env.x/env"
+}
+
+// Compare every verdict with plain enumeration of all short paths. The ordinary
+// matchers used here are checked separately against Git and Moby.
+test "proof agrees with enumeration for floating rules" {
+    let letters: Vec<str> = ["a", "b", "c", "/"]
+    let words: Vec<str> = [""]
+    let start: u64 = 0
+    for _ in 0..5 {
+        let stop = words.len()
+        for i in start..stop { for c in letters { words.push("${words[i]}$c") } }
+        start = stop
+    }
+    let files: Vec<str> = []
+    for w in words { if !w.is_empty() && !w.starts_with("/") && !w.ends_with("/") && !w.contains("//") { files.push(w.clone()) } }
+    let left: Vec<str> = ["a", "a/", "/a", "a*", "a/b", "**/a/b", "a\n!b", "a*\n!ab", "*\n!a", "a/\n!a", "?b", "**/a/a/"]
+    let right: Vec<str> = ["a", "**/a", "**/a*", "**/a/b", "**/a\n!**/b", "**/a*\n!**/ab", "**\n!a", "**/*\n!**/a", "*\n!**/a", "**/?b", "**/a/a", "a/b\n**/b"]
+    for g in left {
+        let git = gitignore.parse(g, ".gitignore", "")
+        for d in right {
+            let docker = dockerignore.parse(d, ".dockerignore")
+            let result = check(git, docker)
+            if result.status == "INCONCLUSIVE" { continue }
+            let shortest: u64 = 0
+            for f in files {
+                if gitignore.ignored(git, f) != dockerignore.ignored(docker, f) {
+                    shortest = f.len()
+                    break
+                }
+            }
+            // Longer witnesses are possible, but never when a short one exists.
+            if shortest > 0 { assert result.path.len() == shortest } else { assert result.path.is_empty() || result.path.len() > 5 }
+        }
+    }
+}

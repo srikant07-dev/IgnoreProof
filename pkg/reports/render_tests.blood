@@ -1,0 +1,29 @@
+namespace reports
+
+priv fn hostile() -> core.Report {
+    core.Report {
+        findings: [core.Finding { id: "IP001", severity: "high", path: "a\"<script>\u{1b}[2J.sql", source: "sub dir/.gitignore", line: 3, message: "m & m", suggestion: "**/*.sql" }],
+        rows: [], rules: 1, tested: 2,
+    }
+}
+
+test "machine formats stay parseable with hostile names" {
+    let doc = std.json.Value.parse(json(hostile()))?
+    assert doc.get("findings")?.at(0)?.get("path")?.as_str() == .Some("a\"<script>\u{1b}[2J.sql")
+    let log = std.json.Value.parse(sarif(hostile()))?
+    assert log.get("version")?.as_str() == .Some("2.1.0")
+    let place = log.get("runs")?.at(0)?.get("results")?.at(0)?.get("locations")?.at(0)?.get("physicalLocation")?
+    assert place.get("artifactLocation")?.get("uri")?.as_str() == .Some("sub%20dir/.gitignore")
+    assert place.get("region")?.get("startLine")?.as_u64() == .Some(3)
+}
+
+test "people formats neutralize hostile names" {
+    let page = html(hostile(), "<b>")
+    assert !page.contains("<script>")
+    assert !page.contains("<b>")
+    assert page.contains("a&quot;&lt;script&gt;")
+    let plain = text(hostile(), "p", 1, false, false)
+    assert !plain.contains("\u{1b}")
+    assert plain.contains("Suggested Docker rule: **/*.sql")
+    assert visible("\u{9b}é") == "?é"
+}

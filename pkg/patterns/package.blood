@@ -1,0 +1,6 @@
+Package {
+    name: "patterns"
+    caps: []
+    
+    deps: []
+}

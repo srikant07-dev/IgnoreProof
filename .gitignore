@@ -1,0 +1,42 @@
+# Build output
+/.blood/
+/build/
+/dist/
+/out/
+*.exe
+*.pdb
+*.wasm
+/ignoreproof
+/report.*
+
+# Temporary files, caches and backups
+/.tmp/
+node_modules/
+*.bak
+*.log
+*.tmp
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Editors, coding tools and operating systems
+.vscode/
+.idea/
+.claude/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Internal planning notes, kept on the developer's machine
+/AGENTS.md
+/CLAUDE.md
+/docs/DECISIONS.md
+/docs/HANDOFF.md
+/docs/MASTER_PLAN.md
+/docs/PRODUCT_SPEC.md
+/docs/PROGRESS.md
+/docs/ROADMAP.md

@@ -1,0 +1,6 @@
+Package {
+    name: "cli"
+    caps: [.Fs, .Env, .Stdio, .Process, .Clock]
+    entry: "cli.main"
+    deps: [Dep { name: "core" }, Dep { name: "gitignore" }, Dep { name: "dockerignore" }, Dep { name: "npmignore" }, Dep { name: "generator" }, Dep { name: "analyzer" }, Dep { name: "reports" }, Dep { name: "proof" }, Dep { name: "fixes", caps: [.Fs] }, Dep { name: "paths" }, Dep { name: "explain" }]
+}

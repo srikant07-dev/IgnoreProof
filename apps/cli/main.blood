@@ -1,0 +1,259 @@
+namespace cli
+
+priv struct Options {
+    pub command: str
+    pub operand: str
+    pub root: str
+    pub dockerfile: str
+    pub format: str
+    pub output: str
+    pub fail_on: str
+    pub rule: str
+    pub plain: bool
+    pub all: bool
+    pub preview: bool
+    pub apply: bool
+}
+
+priv fn help() -> str {
+    "Find files you might accidentally ship before they even exist.\n\nUsage: ignoreproof COMMAND [options]\n\nCommands:\n  scan                    Compare the project's ignore rules (default)\n  explain PATH            Show which rule decides one path\n  prove                   Exact comparison of a supported Git and Docker subset\n  what-if --docker RULE   Preview a Docker rule without writing it\n  fix --preview | --apply Show or apply verified Docker rules\n  report --format F       Write a json, sarif or html report\n  init                    Create an optional ignoreproof.json\n  version                 Show version information\n\nOptions:\n  --dir DIR          Project directory (default: current)\n  --dockerfile NAME  Dockerfile whose ignore file applies (default: Dockerfile)\n  --format FORMAT    text, json, sarif or html\n  --output FILE      Write the report to a new file\n  --fail-on LEVEL    high, medium, low, info or never (default: high)\n  --all              Include informational notes in text output\n  --plain            No color\n\nExit status: 0 clean, 1 findings at or above --fail-on, 2 error, 3 inconclusive proof.\n"
+}
+
+priv fn parse_args(args: [str]) -> Options fails { Failure } {
+    let o = Options { command: "", operand: "", root: ".", dockerfile: "Dockerfile", format: "text", output: "", fail_on: "", rule: "", plain: false, all: false, preview: false, apply: false }
+    let i: u64 = 0
+    let only_operands = false
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if only_operands || !a.starts_with("-") {
+            if o.command.is_empty() { o.command = move a } else if o.operand.is_empty() { o.operand = move a } else { fail Failure { message: "Unexpected argument: $a" } }
+            continue
+        }
+        match a {
+            "--" => { only_operands = true },
+            "--plain" => { o.plain = true },
+            "--all" => { o.all = true },
+            "--preview" => { o.preview = true },
+            "--apply" => { o.apply = true },
+            "--help" | "-h" => { o.command = "help" },
+            "--version" | "-V" => { o.command = "version" },
+            "--json" => { o.format = "json" },
+            "--dir" | "--dockerfile" | "--format" | "--output" | "--fail-on" | "--docker" => {
+                if i == args.len() { fail Failure { message: "$a needs a value." } }
+                let v = args[i].clone()
+                i += 1
+                match a {
+                    "--dir" => { o.root = move v },
+                    "--dockerfile" => { o.dockerfile = move v },
+                    "--format" => { o.format = move v },
+                    "--output" => { o.output = move v },
+                    "--fail-on" => { o.fail_on = move v },
+                    _ => { o.rule = move v },
+                }
+            },
+            _ => { fail Failure { message: "Unknown option: $a" } },
+        }
+    }
+    if o.command.is_empty() { o.command = "scan" }
+    if o.format != "text" && o.format != "json" && o.format != "sarif" && o.format != "html" { fail Failure { message: "Unknown format: ${o.format}" } }
+    if o.fail_on != "" && o.fail_on != "never" && explain.rank(o.fail_on) > 3 { fail Failure { message: "Unknown --fail-on level: ${o.fail_on}" } }
+    if !o.operand.is_empty() && o.command != "explain" { fail Failure { message: "Unexpected argument: ${o.operand}" } }
+    if o.command != "scan" && o.command != "report" && (o.format == "sarif" || o.format == "html") { fail Failure { message: "${o.command} supports text and json only." } }
+    o
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { Failure } {
+    std.sys.Stdio.write_out(std.bytes.of_str(text)) catch { std.sys.IoError { .. } => { fail Failure { message: "Could not write output." } } }
+}
+
+// The command line wins over ignoreproof.json, which wins over the default.
+priv fn threshold(o: Options) -> str needs { std.sys.Fs } fails { Failure } {
+    if !o.fail_on.is_empty() { return o.fail_on.clone() }
+    let text = read_optional(at(o.root, "ignoreproof.json"))? ?? ""
+    if text.is_empty() { return "high" }
+    let doc: std.json.Value = std.json.Value.parse(text) ?? .Null
+    if !doc.is_object() { fail Failure { message: "ignoreproof.json is not a JSON object." } }
+    if doc.get_view("failOn") is .Some(v) {
+        let level = v.as_str() ?? ""
+        if level == "never" || explain.rank(level) <= 3 { return level }
+        fail Failure { message: "ignoreproof.json has an unknown failOn level." }
+    }
+    "high"
+}
+
+priv fn verdict(report: core.Report, level: str) -> u8 {
+    if level == "never" { return 0 }
+    for f in report.findings { if explain.rank(f.severity) <= explain.rank(level) { return 1 } }
+    0
+}
+
+priv fn scan(o: Options) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Failure } {
+    let level = threshold(o)?
+    let p = load(o.root, o.dockerfile)?
+    let report = analyzer.analyze(p.input)
+    let color = !o.plain && o.output.is_empty() && std.sys.Env.var("NO_COLOR").is_none() && std.sys.Stdio.is_tty(1)
+    let name = std.sys.Fs.resolve(o.root) ?? o.root.clone()
+    let body = match o.format {
+        "json" => reports.json(report),
+        "sarif" => reports.sarif(report),
+        // The folder name is enough. A full path would leak the machine's layout.
+        "html" => reports.html(report, paths.leaf(name.replace("\\", "/"))),
+        _ => reports.text(report, name, p.files, color, o.all),
+    }
+    for w in p.warnings { std.sys.Stdio.eprintln("warning: ${reports.visible(w)}") }
+    if !p.input.use_docker { std.sys.Stdio.eprintln("note: No Dockerfile or .dockerignore found, so Docker was not compared.") }
+    if o.output.is_empty() {
+        say(body)?
+    } else {
+        if std.sys.Fs.exists(o.output) ?? true { fail Failure { message: "${o.output} already exists." } }
+        std.sys.Fs.write_atomic(o.output, std.bytes.of_str(body)) catch { std.sys.IoError { .. } => { fail Failure { message: "Could not write ${o.output}." } } }
+        say("Wrote ${o.output}\n")?
+    }
+    verdict(report, level)
+}
+
+priv fn word(ignored: bool) -> str { if ignored { "Ignored" } else { "Included" } }
+
+priv fn explain_path(o: Options) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    let path = paths.normalize(o.operand) ?? ""
+    if path.is_empty() { fail Failure { message: "explain needs a file path inside the project." } }
+    let p = load(o.root, o.dockerfile)?
+    let g = gitignore.decide(p.input.git, path)
+    let d = dockerignore.decide(p.input.docker, path)
+    let n = npmignore.decide(p.input.npm, p.input.git, p.input.manifest, p.input.has_npm, path)
+    if o.format == "json" {
+        say("{\"path\":${reports.quote(path)},\"git\":{\"ignored\":${g.ignored},\"trace\":${reports.quote(g.trace)}},\"docker\":{\"ignored\":${d.ignored},\"trace\":${reports.quote(d.trace)}},\"npm\":")?
+        if p.input.manifest.is_empty() { say("null")? } else { say("{\"ignored\":${n.ignored},\"trace\":${reports.quote(n.trace)}}")? }
+        say("}\n")?
+        return 0
+    }
+    let out = "$path\n\nGit     ${word(g.ignored)} (if untracked)\n        ${explain.deciding(p.input.git, g)}\n\nDocker  ${word(d.ignored)}\n        ${explain.deciding(p.input.docker, d)}\n"
+    if !p.input.manifest.is_empty() { out.push("\nnpm     ${word(n.ignored)}\n        ${n.trace.trim().replace("\n", "\n        ")}\n") }
+    if !g.trace.is_empty() || !d.trace.is_empty() { out.push("\nMatches in order\n${g.trace}${d.trace}") }
+    if p.input.use_docker && g.ignored && !d.ignored { out.push("\nThis path could enter the Docker build context.\n") }
+    // Newlines are ours. Everything else came from names and rule files.
+    for line in out.split("\n") { say("${reports.visible(line)}\n")? }
+    0
+}
+
+priv fn prove(o: Options) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    let p = load(o.root, o.dockerfile)?
+    let r = proof.check(p.input.git, p.input.docker)
+    if o.format == "json" {
+        say("{\"status\":${reports.quote(r.status)},\"path\":${reports.quote(r.path)},\"reason\":${reports.quote(r.reason)}}\n")?
+    } else {
+        say("${r.status}\n")?
+        if !r.path.is_empty() { say("Path: ${r.path}\n")? }
+        say("${reports.visible(r.reason)}\n")?
+    }
+    match r.status { "PROVEN_EQUIVALENT" => 0, "COUNTEREXAMPLE" => 1, _ => 3 }
+}
+
+priv fn what_if(o: Options) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    if o.rule.trim().is_empty() { fail Failure { message: "what-if needs --docker RULE." } }
+    let p = load(o.root, o.dockerfile)?
+    let after = dockerignore.parse("${p.docker_text}\n${o.rule}", p.docker_file)
+    let changed = analyzer.what_if(p.input.git, p.input.docker, after)
+    if o.format == "json" {
+        say("{\"rule\":${reports.quote(o.rule)},\"changes\":${reports.changes(changed)}}\n")?
+        return 0
+    }
+    if changed.is_empty() { say("No sampled Docker decision changes.\n")? }
+    let surprises: u64 = 0
+    for c in changed {
+        let extra = ""
+        if c.after && !gitignore.directory(p.input.git, c.path).ignored {
+            surprises += 1
+            extra = "  (Git keeps this file)"
+        }
+        say("${word(c.before)} -> ${word(c.after)}  ${reports.visible(c.path)}$extra\n")?
+    }
+    if surprises > 0 { say("\n$surprises newly excluded paths are not ignored by Git. Check that the build does not need them.\n")? }
+    0
+}
+
+priv fn suggestions(report: core.Report) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in report.findings {
+        if f.id == "IP001" && !f.suggestion.is_empty() && !out.contains(f.suggestion) { out.push(f.suggestion.clone()) }
+    }
+    out
+}
+
+priv fn open_leaks(report: core.Report) -> u64 {
+    let n: u64 = 0
+    for f in report.findings { if f.id == "IP001" && f.severity != "info" { n += 1 } }
+    n
+}
+
+priv fn fix(o: Options) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    if o.preview == o.apply { fail Failure { message: "Choose fix --preview or fix --apply." } }
+    let p = load(o.root, o.dockerfile)?
+    if !p.input.use_docker { fail Failure { message: "No Dockerfile or .dockerignore found, so there is nothing to fix." } }
+    let report = analyzer.analyze(p.input)
+    let corpus: Vec<str> = []
+    for r in report.rows { corpus.push(r.path.clone()) }
+    let plan = fixes.propose(p.docker_text, suggestions(report), p.input.git, corpus)
+    let manual: u64 = 0
+    for f in report.findings { if f.id == "IP001" && f.severity != "info" && f.suggestion.is_empty() { manual += 1 } }
+    if manual > 0 { say("$manual findings have no safe automatic rule. Run scan to review them.\n")? }
+    if plan.resolved.is_empty() {
+        say("No verified changes to make.\n")?
+        return 0
+    }
+    say("${p.docker_file}\n")?
+    for line in plan.diff.trim().split("\n") { say("${reports.visible(line)}\n")? }
+    if o.preview {
+        say("\nNothing was written. Use fix --apply to write these rules.\n")?
+        return 0
+    }
+    let target = at(o.root, p.docker_file)
+    let backup = fixes.apply(target, p.docker_text, p.docker_exists, plan.updated) catch { fixes.Refused { reason, restored } => {
+        fail Failure { message: if restored { reason } else { "$reason The original could NOT be restored. Use the backup beside it." } }
+    } }
+    // Judge the files as they now are on disk, not the plan.
+    let good = try {
+        let again = load(o.root, o.dockerfile)?
+        again.docker_text == plan.updated && open_leaks(analyzer.analyze(again.input)) < open_leaks(report)
+    } catch { Failure { .. } => false }
+    if !good {
+        let back = fixes.restore(target, p.docker_text, p.docker_exists)
+        fail Failure { message: if back { "The rescan did not confirm the fix, so the original was restored." } else { "The rescan did not confirm the fix and the original could NOT be restored. Backup: $backup" } }
+    }
+    say("\nApplied and confirmed by a rescan.\n")?
+    if !backup.is_empty() { say("Backup: $backup\n")? }
+    0
+}
+
+priv fn init(o: Options) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    let path = at(o.root, "ignoreproof.json")
+    if std.sys.Fs.exists(path) ?? true { fail Failure { message: "$path already exists." } }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str("{\n  \"failOn\": \"high\"\n}\n")) catch { std.sys.IoError { .. } => { fail Failure { message: "Could not write $path." } } }
+    say("Wrote $path\n")?
+    0
+}
+
+priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Failure } {
+    let o = parse_args(args)?
+    match o.command {
+        "scan" | "report" => scan(o)?,
+        "explain" => explain_path(o)?,
+        "prove" => prove(o)?,
+        "what-if" => what_if(o)?,
+        "fix" => fix(o)?,
+        "init" => init(o)?,
+        "version" => { say("ignoreproof ${reports.VERSION}\nEngines: Git and Docker rules, npm preview, exact root subset\n")?; 0 },
+        "help" => { say(help())?; 0 },
+        _ => { fail Failure { message: "Unknown command: ${o.command}. Try ignoreproof --help." } },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { run(std.os.args())? } catch { Failure { message } => {
+            std.sys.Stdio.eprintln("ignoreproof: ${reports.visible(message)}")
+            2
+        } }
+    }
+}

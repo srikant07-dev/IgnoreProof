@@ -1,0 +1,234 @@
+namespace npmignore
+
+/// The root manifest is parsed once for a batch. No lookup touches the host.
+pub struct Policy {
+    pub limited: bool
+    pub files: Vec<str>
+    pub entrypoints: Vec<str>
+    pub caution: str
+}
+
+priv fn add_entry(mut entries: Vec<str>, item: std.json.Value, bin: bool) {
+    if item.as_str() is .Some(path) {
+        let p = std.text.ascii_lower_str(path)
+        if bin && p.starts_with("./") {
+            entries.push(p[2..p.len()].clone())
+        } else {
+            entries.push(move p)
+        }
+    }
+}
+
+/// Ordinary package root semantics. The caller can surface caution separately
+/// to avoid presenting workspace or dependency predictions as verified.
+pub fn parse_manifest(manifest: str) -> Policy {
+    let p = Policy { limited: false, files: [], entrypoints: [], caution: "" }
+    if manifest.is_empty() { return p }
+    let doc: std.json.Value = std.json.Value.parse(manifest) ?? .Null
+    if !doc.is_object() {
+        p.caution = "Invalid package.json. Packaging cannot be verified."
+        return p
+    }
+    if doc.get_view("workspaces").is_some() || doc.get_view("bundleDependencies").is_some() || doc.get_view("bundledDependencies").is_some() {
+        p.caution = "Workspace membership and bundled dependency trees require npm verification."
+    }
+    if doc.get_view("files") is .Some(list) {
+        p.limited = list.is_array()
+        if p.limited {
+            for i in 0..list.len() {
+                if list.at_view(i) is .Some(v) {
+                    if v.as_str() is .Some(name) {
+                        p.files.push(std.text.ascii_lower_str(name))
+                    } else {
+                        p.caution = "Invalid package.json files entry."
+                    }
+                }
+            }
+        } else if !list.is_null() {
+            p.caution = "Expected an array in package.json files."
+        }
+    }
+    if doc.get_view("main") is .Some(main_file) { add_entry(mut p.entrypoints, main_file, false) }
+    if doc.get_view("browser") is .Some(browser) { add_entry(mut p.entrypoints, browser, false) }
+    if doc.get_view("bin") is .Some(bins) {
+        if bins is .Object { keys: _, values } {
+            for i in 0..values.len() { add_entry(mut p.entrypoints, values[i], true) }
+        } else {
+            add_entry(mut p.entrypoints, bins, true)
+        }
+    }
+    p
+}
+
+priv fn required(path: str) -> bool {
+    if path == "package.json" { return true }
+    if path.contains("/") || path.ends_with("~") || path.ends_with("$$") { return false }
+    let names: Vec<str> = ["readme", "license", "licence", "copying"]
+    for base in names {
+        if path == base || (path.starts_with("$base.") && path.len() > base.len() + 1) { return true }
+    }
+    false
+}
+
+priv fn reserved(path: str) -> bool {
+    path == ".git" || path.starts_with(".git/") ||
+    path == "node_modules" || path.starts_with("node_modules/") ||
+    path == ".npmrc" || path.ends_with("/.npmrc") ||
+    path == "package-lock.json" || path == "yarn.lock" ||
+    path == "pnpm-lock.yaml" || path == "bun.lockb" ||
+    path.contains("*")
+}
+
+priv fn default_ignore(local: str, name: str) -> bool {
+    name == ".npmignore" || name == ".gitignore" ||
+    name == ".git" || name == ".svn" || name == ".hg" || name == "cvs" ||
+    name == ".npmrc" || name == ".lock-wscript" || name.starts_with(".wafpickle-") ||
+    local == "build/config.gypi" || name == "npm-debug.log" ||
+    name == ".ds_store" || name.starts_with("._") ||
+    name.ends_with(".orig") || (name.starts_with(".") && name.ends_with(".swp")) ||
+    local.starts_with("archived-packages/")
+}
+
+priv fn leaf(path: str) -> str {
+    let i = path.len()
+    while i > 0 && path.byte(i - 1) != '/' { i -= 1 }
+    path[i..path.len()].clone()
+}
+
+/// npm matches basenames by default, including dot names, without ASCII case distinctions.
+priv fn applies(glob: str, anchored: bool, local: str, name: str) -> bool {
+    if anchored || glob.contains("/") { return patterns.matches(glob, local, false) }
+    patterns.matches(glob, name, false)
+}
+
+/// When a directory is excluded, include-only rules may still open a route
+/// to a matched child. This differs from Git's excluded-parent rule.
+priv fn reachable(glob: str, local: str) -> bool {
+    let rest = glob.clone()
+    while rest.contains("/") {
+        let i = rest.find("/") ?? rest.len()
+        let prefix_len = glob.len() - rest.len() + i
+        if patterns.matches(glob[0..prefix_len], local, false) { return true }
+        rest = rest[i+1..rest.len()].clone()
+    }
+    false
+}
+
+// npm tests a folder as "docs/", which "docs/**" matches. An excluded folder
+// is never entered, so later exceptions for its files have no effect.
+priv fn whole_folder(glob: str, local: str, directory: bool) -> bool {
+    directory && glob.ends_with("/**") && patterns.matches(glob[0..glob.len() - 3], local, false)
+}
+
+priv fn applies_files(raw: str, local: str, name: str, directory: bool) -> bool {
+    let mut_start: u64 = 0
+    if raw.starts_with("!") { mut_start = 1 }
+    if raw[mut_start..raw.len()].starts_with("./") { mut_start += 1 }
+    let anchored = mut_start < raw.len() && raw.byte(mut_start) == '/'
+    if anchored { mut_start += 1 }
+    if mut_start >= raw.len() { return false }
+    let pat = raw[mut_start..raw.len()].clone()
+    if pat.ends_with("/") { pat = pat[0..pat.len()-1].clone() }
+    if pat.ends_with("/*") { pat.push("*") }
+    if pat.is_empty() { return false }
+    if applies(pat, anchored, local, name) || whole_folder(pat, local, directory) { return true }
+    // A literal directory in "files" includes its contents.
+    if local.starts_with("$pat/") { return true }
+    directory && !raw.starts_with("!") && reachable(pat, local)
+}
+
+priv fn at_base(rules: [core.Rule], base: str) -> bool {
+    for rule in rules {
+        if rule.base == base { return true }
+    }
+    false
+}
+
+priv fn apply_rules(mut d: core.Decision, rules: [core.Rule], base: str, local: str, name: str, directory: bool, partial: bool) {
+    for i in 0..rules.len() {
+        let r = rules[i]
+        if r.base != base || (r.dir && !directory) { continue }
+        let glob = std.text.ascii_lower_str(r.pattern)
+        if applies(glob, r.anchored, local, name) || whole_folder(glob, local, directory) || (partial && r.neg && reachable(glob, local)) {
+            d.ignored = !r.neg
+            d.index = i.to_i64()
+            let effect = if r.neg { "include" } else { "exclude" }
+            d.trace.push("${r.source}:${r.line} $effect ${r.pattern}\n")
+        }
+    }
+}
+
+priv fn verdict(ignored: bool, reason: str) -> core.Decision {
+    core.Decision { ignored, index: -1, trace: reason.clone() }
+}
+
+priv fn note(mut d: core.Decision, ignored: bool, reason: str) {
+    d.ignored = ignored
+    d.trace.push("$reason\n")
+}
+
+// One listing step of npm's walker. Each entered directory filters the path
+// again with its own rules. Its rules can undo an exclusion from above only
+// when that directory itself was included outright, not merely passed through.
+priv fn filter(policy: Policy, npm: [core.Rule], git: [core.Rule], has_npm: bool, bases: [str], exact: [bool], whole: str, local_path: str, directory: bool, partial: bool) -> core.Decision {
+    let name = leaf(local_path)
+    let result = verdict(false, "npm default inclusion\n")
+    for k in 0..bases.len() {
+        let base = bases[k]
+        if result.ignored && k > 0 && !exact[k] { return result }
+        let start = if base.is_empty() { 0u64 } else { base.len() + 1 }
+        let local = local_path[start..local_path.len()].clone()
+        if default_ignore(local, name) { note(mut result, true, "npm default exclusion") }
+        if k == 0 && policy.limited {
+            note(mut result, true, "package.json files excludes unlisted paths")
+            for raw in policy.files {
+                if applies_files(raw, local, name, partial) { note(mut result, raw.starts_with("!"), "package.json files: $raw") }
+            }
+        } else if (k == 0 && has_npm) || at_base(npm, base) {
+            apply_rules(mut result, npm, base, local, name, directory, partial)
+        } else {
+            apply_rules(mut result, git, base, local, name, directory, partial)
+        }
+        // A file named in "files" is protected in its own folder, but npm
+        // carries that protection down one level only.
+        let reaches = local_path == whole || (partial && k == 0)
+        if policy.limited && reaches && policy.files.contains(whole) && (k == 0 || (k == 1 && !local.contains("/"))) {
+            note(mut result, false, "package.json files explicit inclusion")
+        }
+        if k > 0 { continue }
+        // These root rules come last, but folders below still filter the path.
+        if reserved(local_path) { note(mut result, true, "npm reserved path") }
+        if required(local_path) { note(mut result, false, "npm mandatory metadata") }
+        for target in policy.entrypoints {
+            if target == local_path || (partial && target.starts_with("$local_path/")) { note(mut result, false, "package.json entrypoint") }
+        }
+    }
+    result
+}
+
+/// Evaluate a normalized, relative regular-file path.
+pub fn evaluate(policy: Policy, npm: [core.Rule], git: [core.Rule], has_npm: bool, path: str) -> core.Decision {
+    let whole = std.text.ascii_lower_str(path)
+    let bases: Vec<str> = [""]
+    let exact: Vec<bool> = [true]
+    for end in 0..=path.len() {
+        if end < path.len() && path.byte(end) != '/' { continue }
+        let directory = end < path.len()
+        let item = whole[0..end]
+        let d = filter(policy, npm, git, has_npm, bases, exact, whole, item, directory, directory)
+        if d.ignored && directory { d.trace.push("excluded directory: ${path[0..end]}") }
+        if d.ignored || !directory { return d }
+        let outright = !filter(policy, npm, git, has_npm, bases, exact, whole, item, false, false).ignored ||
+            !filter(policy, npm, git, has_npm, bases, exact, whole, item, true, false).ignored
+        bases.push(path[0..end].clone())
+        exact.push(outright)
+    }
+    verdict(false, "")
+}
+
+pub fn decide(npm: [core.Rule], git: [core.Rule], manifest: str, has_npm: bool, path: str) -> core.Decision {
+    let policy = parse_manifest(manifest)
+    let d = evaluate(policy, npm, git, has_npm, path)
+    if !policy.caution.is_empty() { d.trace.push("\n${policy.caution}") }
+    d
+}

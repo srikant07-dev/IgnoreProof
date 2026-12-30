@@ -1,0 +1,6 @@
+Package {
+    name: "generator"
+    caps: []
+    
+    deps: [Dep { name: "core" }, Dep { name: "paths" }, Dep { name: "patterns" }]
+}

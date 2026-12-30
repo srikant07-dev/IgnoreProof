@@ -1,0 +1,104 @@
+namespace cli
+
+pub struct Failure { pub message: str }
+
+pub struct Project {
+    pub root: str
+    pub input: analyzer.Input
+    pub docker_file: str
+    pub docker_text: str
+    pub docker_exists: bool
+    pub files: u64
+    pub warnings: Vec<str>
+}
+
+priv const MAX_DIRS: u64 = 100000
+
+pub fn at(root: str, name: str) -> str { if name.is_empty() { root.clone() } else { std.path.join(root, name) } }
+
+// A missing file is .None. An unreadable one stops the run, because a scan
+// that silently skipped rules would be wrong.
+pub fn read_optional(path: str) -> Option<str> needs { std.sys.Fs } fails { Failure } {
+    let there = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => { fail Failure { message: "Could not inspect $path." } } }
+    if !there { return .None }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.Malformed { .. } => { fail Failure { message: "$path is not valid UTF-8." } },
+        std.sys.IoError { .. } => { fail Failure { message: "Could not read $path." } },
+    }
+    .Some(text)
+}
+
+priv fn append(mut rules: Vec<core.Rule>, move more: Vec<core.Rule>) {
+    for r in more { rules.push(r.clone()) }
+}
+
+/// Read rule files and package metadata only. Directories that Git ignores,
+/// nested repositories and links are not entered.
+pub fn load(root: str, dockerfile: str) -> Project needs { std.sys.Fs } fails { Failure } {
+    let git: Vec<core.Rule> = []
+    let npm: Vec<core.Rule> = []
+    let warnings: Vec<str> = []
+    let files: u64 = 0
+    let has_npm = false
+    // Lowest priority first: Git reads this file before any .gitignore.
+    if read_optional(at(root, ".git/info/exclude"))? is .Some(text) {
+        append(mut git, gitignore.parse(text, ".git/info/exclude", ""))
+    }
+    let queue: Vec<str> = [""]
+    let head: u64 = 0
+    while head < queue.len() {
+        let dir = queue[head].clone()
+        head += 1
+        if head > MAX_DIRS {
+            warnings.push("Stopped after $MAX_DIRS directories. Deeper ignore files were not read.")
+            break
+        }
+        let entries = std.sys.Fs.list(at(root, dir)) catch { std.sys.IoError { .. } => {
+            if dir.is_empty() { fail Failure { message: "Could not read the directory $root." } }
+            warnings.push("Could not read $dir. Any ignore files below it were skipped.")
+            continue
+        } }
+        let nested = false
+        for e in entries { if e.name == ".git" && !dir.is_empty() { nested = true } }
+        if nested { continue }
+        for e in entries {
+            if e.kind != std.sys.FileKind.File { continue }
+            let rel = paths.join(dir, e.name)
+            if e.name == ".gitignore" {
+                if read_optional(at(root, rel))? is .Some(text) {
+                    append(mut git, gitignore.parse(text, rel, dir))
+                    files += 1
+                }
+            } else if e.name == ".npmignore" {
+                if read_optional(at(root, rel))? is .Some(text) {
+                    append(mut npm, gitignore.parse(text, rel, dir))
+                    files += 1
+                    if dir.is_empty() { has_npm = true }
+                }
+            }
+        }
+        for e in entries {
+            if e.kind != std.sys.FileKind.Dir || e.name == ".git" || e.name == "node_modules" { continue }
+            let rel = paths.join(dir, e.name)
+            if !gitignore.directory(git, rel).ignored { queue.push(move rel) }
+        }
+    }
+    // A file named after the Dockerfile replaces the shared one entirely.
+    let docker_file = "$dockerfile.dockerignore"
+    let docker_text = read_optional(at(root, docker_file))?
+    if docker_text.is_none() {
+        docker_file = ".dockerignore"
+        docker_text = read_optional(at(root, docker_file))?
+    }
+    let docker_exists = docker_text.is_some()
+    let text = docker_text ?? ""
+    let has_dockerfile = std.sys.Fs.exists(at(root, dockerfile)) ?? false
+    if docker_exists { files += 1 }
+    let manifest = read_optional(at(root, "package.json"))? ?? ""
+    let input = analyzer.Input {
+        git: move git, docker: dockerignore.parse(text, docker_file), npm: move npm,
+        use_docker: docker_exists || has_dockerfile, bare_dockerfile: has_dockerfile && !docker_exists,
+        manifest: move manifest, has_npm: has_npm,
+    }
+    Project { root: root.clone(), input: move input, docker_file: move docker_file, docker_text: move text, docker_exists: docker_exists, files: files, warnings: move warnings }
+}

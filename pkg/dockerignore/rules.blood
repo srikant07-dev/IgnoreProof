@@ -1,0 +1,100 @@
+namespace dockerignore
+
+// Docker cleans patterns relative to the build context. Its ignore file
+// semantics differ from Git even for simple names such as "build/".
+priv fn clean(path: str) -> str {
+    let parts: Vec<str> = []
+    for part in path.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." {
+            if !parts.is_empty() && parts[parts.len() - 1] != ".." {
+                let _ = parts.pop() ?? ""
+                continue
+            }
+            if path.starts_with("/") { continue }
+        }
+        parts.push(part.clone())
+    }
+    std.text.join(parts, "/")
+}
+
+pub fn parse(text: str, source: str) -> Vec<core.Rule> {
+    let out: Vec<core.Rule> = []
+    let number: i64 = 0
+    for raw in text.split("\n") {
+        number += 1
+        let start: u64 = 0
+        if number == 1 && raw.len() >= 3 && raw.byte(0) == 239 && raw.byte(1) == 187 && raw.byte(2) == 191 { start = 3 }
+        let line = raw[start..raw.len()]
+        if line.starts_with("#") { continue }
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        let neg = trimmed.starts_with("!")
+        let body = if neg { trimmed[1..trimmed.len()].trim() } else { trimmed.clone() }
+        let pattern = clean(body)
+        if pattern.is_empty() && !body.is_empty() { continue }
+        out.push(core.Rule {
+            source: source.clone(), line: number, base: "",
+            pattern: move pattern, neg: neg, dir: false, anchored: true,
+        })
+    }
+    out
+}
+
+// A later Docker exception may select a descendant of an excluded directory.
+// Evaluate the path and all its parents *per rule*, then apply the final match.
+priv fn evaluate(rules: [core.Rule], path: str, explain: bool) -> core.Decision {
+    let index: i64 = -1
+    let ignored = false
+    let trace = ""
+    for i in 0..rules.len() {
+        let rule = rules[i]
+        if rule.pattern.is_empty() { continue }
+        for end in 0..=path.len() {
+            if end < path.len() && path.byte(end) != '/' { continue }
+            let item = path[0..end]
+            if !patterns.matches(rule.pattern, item, true) { continue }
+            index = i.to_i64()
+            ignored = !rule.neg
+            if explain {
+                let action = if rule.neg { "include" } else { "ignore" }
+                trace.push("${rule.source}:${rule.line} $action $item\n")
+            }
+            break
+        }
+    }
+    core.Decision { ignored: ignored, index: index, trace: move trace }
+}
+
+pub fn decide(rules: [core.Rule], path: str) -> core.Decision {
+    evaluate(rules, path, true)
+}
+
+pub fn ignored(rules: [core.Rule], path: str) -> bool {
+    evaluate(rules, path, false).ignored
+}
+
+/// The verdict and deciding rule without a trace.
+pub fn verdict(rules: [core.Rule], path: str) -> core.Decision {
+    evaluate(rules, path, false)
+}
+
+/// Whether any rule matches the path or one of its parents.
+pub fn touches(rules: [core.Rule], path: str) -> bool {
+    evaluate(rules, path, false).index >= 0
+}
+
+/// Add a suggested block to a file. A block with exceptions goes first, so
+/// every existing rule keeps priority and nothing already excluded returns.
+/// A plain rule goes last, where existing exceptions cannot cancel it.
+pub fn place(original: str, block: str) -> str {
+    let eol = if original.contains("\r\n") { "\r\n" } else { "\n" }
+    let lines = "${block.replace("\n", eol)}$eol"
+    if original.is_empty() { return lines }
+    if block.contains("\n!") {
+        let start: u64 = if original.starts_with("\u{feff}") { 3 } else { 0 }
+        return "${original[0..start]}$lines${original[start..original.len()]}"
+    }
+    let gap = if original.ends_with("\n") { "" } else { eol }
+    "$original$gap$lines"
+}

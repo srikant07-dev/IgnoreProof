@@ -1,0 +1,16 @@
+namespace explain
+
+test "severity follows the kind of file" {
+    assert severity("config/.env.staging") == "high"
+    assert severity("backup/a.txt") == "high"
+    assert severity("certs/server.key") == "high"
+    assert severity(".env.example") == "low"
+    assert severity("node_modules/a/b.js") == "low"
+    assert severity("debug.log") == "medium"
+}
+
+test "every identifier has a title and an order" {
+    for id in ids() { assert title(id) != "Unknown diagnostic" }
+    assert rank("high") < rank("medium")
+    assert rank("low") < rank("info")
+}

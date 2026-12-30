@@ -1,0 +1,125 @@
+:root {
+  color-scheme: light;
+  --page: #f5f6f2; --panel: #fff; --ink: #1a2925; --sub: #54655f;
+  --line: #dce2dc; --tint: #eef3ee; --brand: #0e694f; --accent: #dbf2e6;
+  --warm: #953e13; --cream: #fff0e4; --mono: 'SFMono-Regular', Consolas, monospace;
+}
+:root.dark {
+  color-scheme: dark;
+  --page: #101715; --panel: #192420; --ink: #eef9f4; --sub: #adc2b9;
+  --line: #37473f; --tint: #22332d; --brand: #92e3bc; --accent: #143f32;
+  --warm: #ffbc92; --cream: #452a1c;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 'Segoe UI', system-ui, sans-serif }
+h1,h2,p,pre { margin: 0 }
+button,select,input,textarea { font: inherit; color: inherit }
+button,select { background: var(--panel); cursor: pointer; font-size: 14px; font-weight: 600 }
+button,select,input { padding: 0 13px; height: 40px; border-radius: 8px; border: 1px solid var(--line) }
+button { display: inline-flex; align-items: center; justify-content: center; gap: 7px }
+button:hover:enabled,select:hover { background: var(--tint) }
+button:disabled { opacity: .5; cursor: default }
+:focus-visible { outline: 3px solid #479979; outline-offset: 2px }
+svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round }
+.sprite { display: none }
+.wrap { margin-inline: auto; width: min(1160px,92%) }
+header { border-bottom: 1px solid var(--line); background: var(--panel) }
+.bar,.actions,.intro,.file,.inline,.resultbar,.tabs,footer,.finding-head { display: flex; align-items: center; gap: 10px }
+.bar { height: 70px }
+.name { font-size: 20px; letter-spacing: -.7px }
+.slash { opacity: .35; font-size: 22px; margin-inline: 4px }
+.section,.local,p,footer { color: var(--sub) }
+.local { display: inline-flex; align-items: center; gap: 8px; margin-right: 10px; font-size: 13px }
+.local i { background: #19a270; width: 7px; height: 7px; border-radius: 50%; box-shadow: 0 0 0 4px var(--accent) }
+.spacer { flex: 1 }
+#theme,.file button { padding: 0; width: 38px; height: 38px }
+#help { border-color: transparent }
+.intro { justify-content: space-between; align-items: end; margin-block: clamp(22px,4vw,44px) 26px }
+h1 { font-size: clamp(29px,3.7vw,42px); letter-spacing: -.048em; line-height: 1.2; margin-bottom: 8px; font-weight: 680 }
+h2 { font-size: 20px; letter-spacing: -.035em }
+.actions { flex-shrink: 0 }
+.grid { display: grid; grid-template-columns: minmax(0, .88fr) minmax(0, 1.12fr); gap: 22px; align-items: start }
+.editor,.results,dialog { border-radius: 15px; overflow: hidden; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 4px 12px #192f2306 }
+.editor {
+  --ink: #e8f5ef; --panel: #172420; --tint: #21332c; --line: #344740; --sub: #b2c8bd;
+  color: var(--ink); color-scheme: dark;
+}
+.file { justify-content: space-between; background: var(--tint); border-bottom: 1px solid var(--line); padding: 5px 12px 5px 20px }
+.file label { display: flex; align-items: center; gap: 10px; font: 600 14px var(--mono) }
+.file label svg { color: #99e6bc }
+.file button { background: transparent; border: 0; color: var(--sub) }
+.file button:hover:enabled { background: var(--line); color: var(--ink) }
+.code { display: flex; padding-block: 15px; font: 14px/1.65 var(--mono) }
+.code pre { overflow: hidden; user-select: none; width: 47px; text-align: right; color: #8ea69b; font: inherit; padding-right: 12px; border-right: 1px solid #2c3a35 }
+.code pre,.code textarea { height: 11.55em }
+.code textarea { outline: none; border: 0; resize: none; background: inherit; width: calc(100% - 47px); padding: 0 14px; overflow-wrap: normal; white-space: pre; caret-color: #bcffa6; tab-size: 2 }
+.code:focus-within { box-shadow: inset 3px 0 #a1e2b2 }
+textarea::placeholder,input::placeholder { color: var(--sub); opacity: .9 }
+.preview,.inspect { border-top: 1px solid var(--line); padding: 18px 22px }
+.preview label,.inspect label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 9px }
+.inline textarea { resize: vertical; padding: 8px 13px; border-radius: 8px; border: 1px solid var(--line) }
+.inline input,.inline textarea { min-width: 0; flex: 1; font: 14px var(--mono); background: var(--panel) }
+.preview small { display: block; color: var(--sub); margin-top: 8px }
+#apply { background: #b8ef9a; color: #123724; border: none }
+#apply:hover:enabled { background: #d3f6c1 }
+#inspect,#close { background: var(--brand); color: var(--panel) }
+.resultbar { justify-content: space-between; padding: 19px 22px 14px }
+#status { font-size: 13px; color: var(--sub); font-variant-numeric: tabular-nums }
+.tabs { gap: 14px; padding: 0 22px; border-bottom: 1px solid var(--line) }
+.tabs button { color: var(--sub); background: transparent; padding: 0 2px 9px; border: none; border-bottom: 2px solid transparent; border-radius: 0 }
+.tabs b { font: 600 12px var(--mono); padding: 3px 6px; border-radius: 6px; background: var(--tint) }
+.tabs button[aria-pressed=true] { color: var(--brand); border-color: currentColor }
+.tabs [aria-pressed=true] b { background: var(--accent) }
+#list { height: 311px; overflow-y: auto; scrollbar-width: thin }
+#list>p { padding: 32px 20px; text-align: center }
+.finding { padding: 14px 22px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere }
+.finding:last-child { border-bottom: none }
+.finding-head { flex-wrap: wrap; gap: 6px 9px }
+.finding-head small { color: var(--sub); margin-left: auto }
+.tag { padding: 2px 7px; font: 600 12px/1.5 var(--mono); border-radius: 5px; color: var(--warm); background: var(--cream) }
+.finding p { margin-top: 7px; font-size: 14px }
+button.path,.suggest { border: 0; background: transparent; font: 600 14px var(--mono); text-align: left; color: var(--brand); padding: 3px; margin-left: -3px; height: auto; overflow-wrap: anywhere; display: inline; max-width: 100% }
+button.path:hover,.suggest:hover { text-decoration: underline }
+.suggest { background: var(--tint); font-size: 13px; margin: 9px 0 0; padding: 5px 8px }
+.suggest:hover:enabled { background: var(--accent) }
+table { width: 100%; border-spacing: 0; font-size: 13px; text-align: left }
+th,td { padding: 11px; border-bottom: 1px solid var(--line) }
+td:first-child,th:first-child { padding-left: 22px; width: 55%; overflow-wrap: anywhere }
+th { background: var(--tint); color: var(--sub); position: sticky; top: 0 }
+#details { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; margin-top: 16px }
+#details strong { font-size: 13px }
+#details pre { white-space: pre-wrap; font: 13px/1.5 var(--mono); margin-top: 6px; color: var(--sub); max-height: 85px; overflow: auto; overflow-wrap: anywhere }
+footer { justify-content: space-between; flex-wrap: wrap; padding: 20px 0 36px; font-size: 13px }
+dialog { background: var(--panel); color: var(--ink); max-width: min(460px,93vw); padding: 26px; overflow: auto }
+dialog p { margin: 15px 0 }
+dialog::backdrop { background: #071b16aa }
+#problem { padding: 18px; background: var(--cream); color: var(--warm); overflow-wrap: anywhere }
+#message:not(:empty) { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); color: var(--panel); background: var(--ink); box-shadow: 0 4px 16px #0002; border-radius: 8px; padding: 12px 18px }
+@media (max-width:920px) {
+  .intro { flex-direction: column; align-items: start; gap: 16px }
+  .grid { grid-template-columns: minmax(0,1fr); gap: 16px }
+  .code pre,.code textarea { height: 8.25em }
+  .local { display: none }
+  header .section,header .slash { display: none }
+}
+@media (max-width:540px) {
+  .bar { height: 58px; gap: 7px }
+  .bar img { width: 29px; height: 29px }
+  .name { font-size: 18px }
+  #help { padding: 0 4px; font-size: 13px }
+  .intro { margin-bottom: 16px }
+  .actions { width: 100% }
+  select { min-width: 0; flex: 1 }
+  .preview,.inspect,.resultbar,.finding { padding: 14px }
+  .tabs { padding: 0 10px; gap: 10px }
+  .tabs button { gap: 4px; font-size: 13px }
+  .tabs b { padding: 3px 4px }
+  .code textarea,.inline input,.inline textarea { font-size: 16px }
+  .code pre { font-size: 16px; width: 36px; padding-right: 8px }
+  .code textarea { width: calc(100% - 36px); padding-left: 10px }
+  th,td { padding: 7px 5px }
+  td:first-child,th:first-child { padding-left: 10px }
+  table button.path { font-size: 13px }
+  #status { font-size: 12px }
+}

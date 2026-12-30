@@ -1,0 +1,19 @@
+namespace paths
+
+test "normalize accepts host spellings and refuses escapes" {
+    assert (normalize(".\\config\\.env") ?? "") == "config/.env"
+    assert (normalize("./a//b/../c") ?? "") == "a/c"
+    assert normalize("/etc/passwd").is_none()
+    assert normalize("C:\\x").is_none()
+    assert normalize("../x").is_none()
+    assert normalize("a/../..").is_none()
+    assert normalize("").is_none()
+    assert normalize(".git/config").is_none()
+}
+
+test "join and leaf" {
+    assert join("", "a") == "a"
+    assert join("x/y", "a") == "x/y/a"
+    assert leaf("x/y/a.b") == "a.b"
+    assert leaf("a") == "a"
+}

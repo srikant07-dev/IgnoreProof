@@ -1,0 +1,21 @@
+namespace dockerignore
+
+test "a block with exceptions never revives an excluded path" {
+    let block = "**/.env*\n!**/.env.example"
+    let rules = parse(place("node_modules\r\n", block), "x")
+    assert ignored(rules, "a/.env")
+    assert !ignored(rules, "a/.env.example")
+    assert ignored(rules, "node_modules/a/.env.example")
+    assert place("a\r\n", "b") == "a\r\nb\r\n"
+    assert place("a", "b") == "a\nb\n"
+    assert place("", block) == "$block\n"
+    assert place("\u{feff}a\n", "b\n!c") == "\u{feff}b\n!c\na\n"
+}
+
+test "exceptions, parents and cleaning" {
+    let rules = parse("# c\n /a/./b/ \n!a/b/keep\n", "x")
+    assert rules.len() == 2
+    assert ignored(rules, "a/b/x")
+    assert !ignored(rules, "a/b/keep/deep")
+    assert !ignored(parse("b", "x"), "a/b")
+}

@@ -1,0 +1,276 @@
+namespace proof
+
+/// A result always names its domain. An empty path is never evidence of a mismatch.
+pub struct Result {
+    pub status: str,
+    pub path: str,
+    pub reason: str,
+}
+
+priv fn domain() -> str {
+    return "Root Git vs Docker rules, case-sensitive regular files, untracked, ASCII letters/digits and ._-+@ space, / separators, no empty, . or .. or .git components. Literal, *, ?, leading **/, directory and exception rules only."
+}
+
+priv fn unknown(why: str) -> Result {
+    return Result { status: "INCONCLUSIVE", path: "", reason: "$why ${domain()}" }
+}
+
+// Search only a documented lexical domain. Each character that occurs in a rule,
+// a reserved component, or a separator has its own class. All remaining ordinary
+// characters produce identical transitions. Keep the first of each class.
+priv fn alphabet() -> str {
+    return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-+@ /"
+}
+
+priv fn supported(rule: core.Rule) -> bool {
+    let p = rule.pattern
+    if !rule.base.is_empty() || p.is_empty() || p.contains("**") || p.starts_with("/") || p.ends_with("/") || p.contains("//") {
+        return false
+    }
+    for i in 0..p.len() {
+        if !p.is_char_boundary(i + 1) {
+            return false
+        }
+        let c = p[i..i + 1].clone()
+        if c != "*" && c != "?" && !alphabet().contains(c) {
+            return false
+        }
+    }
+    return true
+}
+
+// "**/x" may start at any folder, exactly like a bare Git name. Drop the
+// prefix and record that freedom in `anchored`, which is false when floating.
+priv fn shapes(rules: [core.Rule]) -> Vec<core.Rule> {
+    let out: Vec<core.Rule> = []
+    for r in rules {
+        let c = r.clone()
+        if c.pattern.starts_with("**/") {
+            c.pattern = r.pattern[3..r.pattern.len()].clone()
+            c.anchored = false
+        }
+        out.push(move c)
+    }
+    return out
+}
+
+priv fn representatives(git: [core.Rule], docker: [core.Rule]) -> str {
+    let used = ".git/"
+    for r in git {
+        used.push(r.pattern)
+    }
+    for r in docker {
+        used.push(r.pattern)
+    }
+    let all = alphabet()
+    let other = false
+    let chars = ""
+    for i in 0..all.len() {
+        let c = all[i..i + 1].clone()
+        if used.contains(c) {
+            chars.push(c)
+        } else if !other {
+            chars.push(c)
+            other = true
+        }
+    }
+    return chars
+}
+
+// A pattern contributes one flag per cursor including the accepting end cursor.
+// The empty transition over '*' is applied immediately, both here and in step.
+priv fn reset(mut dest: str, p: str) {
+    dest.push("1")
+    for i in 0..p.len() {
+        if i == 0 && p.byte(0) == '*' {
+            dest.push("1")
+        } else {
+            dest.push("0")
+        }
+    }
+}
+
+priv fn step(mut dest: str, p: str, flags: str, offset: u64, ch: u8) {
+    let live = false
+    for i in 0..=p.len() {
+        let prev = live
+        live = i < p.len() && p.byte(i) == '*' && ch != '/' && flags.byte(offset + i) == '1'
+        if i > 0 {
+            let token = p.byte(i - 1)
+            if token == '*' {
+                live = live || prev
+            } else if flags.byte(offset + i - 1) == '1' {
+                live = live || token == ch || (token == '?' && ch != '/')
+            }
+        }
+        if live {
+            dest.push("1")
+        } else {
+            dest.push("0")
+        }
+    }
+}
+
+// After a separator, a floating pattern can begin again while an earlier
+// attempt that already spans folders continues.
+priv fn cross(mut dest: str, r: core.Rule, flags: str, offset: u64) {
+    let going = ""
+    step(mut going, r.pattern, flags, offset, '/')
+    let fresh = ""
+    reset(mut fresh, r.pattern)
+    for i in 0..going.len() {
+        dest.push(if going.byte(i) == '1' || fresh.byte(i) == '1' { "1" } else { "0" })
+    }
+}
+
+priv struct Node {
+    pub flags: str,
+    pub suffix: str,
+    pub git_blocked: bool,
+    pub docker_parent: u64,
+    pub path: str,
+}
+
+priv fn key(node: Node) -> str {
+    return "${node.flags}:${node.suffix}:${node.git_blocked}:${node.docker_parent}"
+}
+
+priv fn valid(s: str) -> bool {
+    return !s.is_empty() && s != "." && s != ".." && s != ".git"
+}
+
+priv fn next_suffix(s: str, c: str) -> str {
+    if c == "/" {
+        return ""
+    }
+    let tail = "$s$c"
+    if tail == ".." || ".git".starts_with(tail) {
+        return tail
+    }
+    return "x"
+}
+
+// Git prunes an excluded parent permanently. Docker treats a rule matching an
+// ancestor as still applicable at its original priority, so later exceptions
+// remain possible. docker_parent is one plus the last matching ancestor index.
+priv fn advance(git: [core.Rule], docker: [core.Rule], node: Node, c: str) -> Node {
+    let sep = c == "/"
+    let dest = ""
+    let offset: u64 = 0
+    let denied = false
+    for r in git {
+        if sep && node.flags.byte(offset + r.pattern.len()) == '1' {
+            denied = !r.neg
+        }
+        if sep && !r.anchored {
+            cross(mut dest, r, node.flags, offset)
+        } else {
+            step(mut dest, r.pattern, node.flags, offset, c.byte(0))
+        }
+        offset += r.pattern.len() + 1
+    }
+    let priority = node.docker_parent
+    for i in 0..docker.len() {
+        let r = docker[i]
+        if sep && i + 1 > priority && node.flags.byte(offset + r.pattern.len()) == '1' {
+            priority = i + 1
+        }
+        if sep && !r.anchored {
+            cross(mut dest, r, node.flags, offset)
+        } else {
+            step(mut dest, r.pattern, node.flags, offset, c.byte(0))
+        }
+        offset += r.pattern.len() + 1
+    }
+    return Node {
+        flags: move dest,
+        suffix: next_suffix(node.suffix, c),
+        git_blocked: node.git_blocked || denied,
+        docker_parent: priority,
+        path: "${node.path}$c",
+    }
+}
+
+priv fn differs(git: [core.Rule], docker: [core.Rule], node: Node) -> bool {
+    let offset: u64 = 0
+    let denied = node.git_blocked
+    for r in git {
+        if !node.git_blocked && !r.dir && node.flags.byte(offset + r.pattern.len()) == '1' {
+            denied = !r.neg
+        }
+        offset += r.pattern.len() + 1
+    }
+    let priority = node.docker_parent
+    for i in 0..docker.len() {
+        let r = docker[i]
+        if i + 1 > priority && node.flags.byte(offset + r.pattern.len()) == '1' {
+            priority = i + 1
+        }
+        offset += r.pattern.len() + 1
+    }
+    return denied != (priority > 0 && !docker[priority - 1].neg)
+}
+
+/// Deterministic CPU budget measured in per-pattern cursor transitions.
+/// The hard ceiling applies even if the caller asks for more work.
+pub fn check_limited(git_rules: [core.Rule], docker_rules: [core.Rule], budget: u64) -> Result {
+    let git = shapes(git_rules)
+    let docker = shapes(docker_rules)
+    let flags = ""
+    for r in git {
+        if r.pattern.len() + flags.len() >= 1024 || !supported(r) {
+            return unknown("Unsupported Git rule or pattern budget exceeded at ${r.source}:${r.line}.")
+        }
+        reset(mut flags, r.pattern)
+    }
+    for r in docker {
+        if r.pattern.len() + flags.len() >= 1024 || !supported(r) || r.dir {
+            return unknown("Unsupported Docker rule or pattern budget exceeded at ${r.source}:${r.line}.")
+        }
+        reset(mut flags, r.pattern)
+    }
+    let chars = representatives(git, docker)
+    let queue: Vec<Node> = []
+    let visited: Set<str> = Set.new()
+    let initial = Node { flags: move flags, suffix: "", git_blocked: false, docker_parent: 0, path: "" }
+    let _ = visited.insert(key(initial))
+    queue.push(move initial)
+    let remaining = std.num.min(budget, 8000000)
+    let head: u64 = 0
+    while head < queue.len() {
+        let here = queue[head].clone()
+        head += 1
+        let file = valid(here.suffix)
+        if file && differs(git, docker, here) {
+            let g = gitignore.decide(git_rules, here.path)
+            let d = dockerignore.decide(docker_rules, here.path)
+            if g.ignored == d.ignored {
+                return unknown("Automaton disagreed with ordinary matcher replay.")
+            }
+            return Result { status: "COUNTEREXAMPLE", path: here.path.clone(), reason: "Shortest differing file path, confirmed by both matchers. ${domain()}" }
+        }
+        for i in 0..chars.len() {
+            let ch = chars[i..i + 1].clone()
+            if ch == "/" && !file {
+                continue
+            }
+            let cost = here.flags.len() + 1
+            if cost > remaining {
+                return unknown("Proof work budget exceeded.")
+            }
+            remaining -= cost
+            let next = advance(git, docker, here, ch)
+            if visited.insert(key(next)) {
+                if queue.len() >= 4096 {
+                    return unknown("Proof state budget exceeded.")
+                }
+                queue.push(move next)
+            }
+        }
+    }
+    return Result { status: "PROVEN_EQUIVALENT", path: "", reason: "Exhausted ${queue.len()} reachable states. ${domain()}" }
+}
+
+pub fn check(git: [core.Rule], docker: [core.Rule]) -> Result {
+    return check_limited(git, docker, 8000000)
+}

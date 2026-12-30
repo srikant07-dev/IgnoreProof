@@ -1,0 +1,48 @@
+namespace npmignore
+
+test "object bin entries are always packed" {
+    let rules = gitignore.parse("*", ".npmignore", "")
+    let manifest = std.text.join(["{", "\"bin\":{\"one\":\"./tools/one.js\",\"two\":\"tools/two.js\"}", "}"], "")
+    assert !decide(rules, [], manifest, true, "tools/one.js").ignored
+    assert !decide(rules, [], manifest, true, "tools/two.js").ignored
+    assert decide(rules, [], manifest, true, "tools/three.js").ignored
+}
+
+test "readme backup names ending in a dollar sign are not mandatory" {
+    let rules = gitignore.parse("*", ".npmignore", "")
+    assert !decide(rules, [], "", true, "readme.md").ignored
+    assert decide(rules, [], "", true, "readme.md$$").ignored
+}
+
+test "a nested exception keeps its parent directory reachable" {
+    let rules = gitignore.parse("*\n!docs/api/index.md", ".npmignore", "")
+    assert !decide(rules, [], "", true, "docs/api/index.md").ignored
+    assert decide(rules, [], "", true, "docs/api/other.md").ignored
+}
+
+test "a nested ignore file can drop the main file" {
+    let nested = gitignore.parse("a.*", "lib/.npmignore", "lib")
+    let manifest = "{\"files\":[],\"main\":\"lib/a.js\"}"
+    assert decide(nested, [], manifest, false, "lib/a.js").ignored
+    assert !decide([], [], manifest, false, "lib/a.js").ignored
+}
+
+test "nested npmrc files stay out unless their own folder brings them back" {
+    let nested = gitignore.parse("!*", "lib/.npmignore", "lib")
+    assert decide(nested, [], "", false, "lib/test/.npmrc").ignored
+    assert !decide(nested, [], "", false, "lib/.npmrc").ignored
+}
+
+test "a listed file survives a later exclusion of its folder" {
+    let manifest = "{\"files\":[\"lib/test/b.js\",\"!lib/test\"]}"
+    assert !decide([], [], manifest, false, "lib/test/b.js").ignored
+    assert decide([], [], manifest, false, "lib/test/a.js").ignored
+}
+
+test "an exception cannot reach into a folder excluded with a double star" {
+    let rules = gitignore.parse("docs/**\n!.env*", ".npmignore", "")
+    assert decide(rules, [], "", true, "docs/.env").ignored
+    assert !decide(rules, [], "", true, "lib/.env").ignored
+    let back = gitignore.parse("docs/**\n!docs/.env", ".npmignore", "")
+    assert !decide(back, [], "", true, "docs/.env").ignored
+}

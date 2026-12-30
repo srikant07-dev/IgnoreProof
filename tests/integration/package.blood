@@ -1,0 +1,6 @@
+Package {
+    name: "integration"
+    caps: [.Fs, .Env, .Stdio]
+    entry: "integration.main"
+    deps: [Dep { name: "core" }, Dep { name: "gitignore" }, Dep { name: "dockerignore" }, Dep { name: "generator" }, Dep { name: "analyzer" }, Dep { name: "fixes", caps: [.Fs] }]
+}

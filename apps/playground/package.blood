@@ -1,0 +1,6 @@
+Package {
+    name: "playground"
+    caps: []
+    ffi: Ffi { symbols: ["ip_analyze"] }
+    deps: [Dep { name: "analyzer" }]
+}

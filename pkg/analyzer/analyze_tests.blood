@@ -1,0 +1,80 @@
+namespace analyzer
+
+priv fn run(g: str, d: str) -> core.Report {
+    analyze(rules_only(gitignore.parse(g, ".gitignore", ""), dockerignore.parse(d, ".dockerignore")))
+}
+
+priv fn find(report: core.Report, id: str) -> Vec<core.Finding> {
+    let out: Vec<core.Finding> = []
+    for f in report.findings { if f.id == id { out.push(f.clone()) } }
+    out
+}
+
+test "a git-only directory rule is reported with a nested-safe fix" {
+    let found = find(run("backup/", ""), "IP001")
+    assert found.len() == 1
+    assert found[0].severity == "high"
+    assert found[0].line == 1
+    assert found[0].suggestion == "**/backup"
+    assert run("backup/", "**/backup").findings.is_empty()
+}
+
+test "a root-only docker rule still leaks nested copies" {
+    let found = find(run("*.log", "*.log"), "IP001")
+    assert found.len() == 1
+    assert found[0].path.contains("/")
+    assert found[0].suggestion == "**/*.log"
+}
+
+test "a suggestion never excludes a file git keeps" {
+    let found = find(run(".env*\n!.env.example", ""), "IP001")
+    assert found.len() == 1
+    assert found[0].suggestion == "**/.env*\n!**/.env.example"
+    assert find(run(".env*\n!.env.example", found[0].suggestion), "IP001").is_empty()
+    // An allowlist that would cancel the block gets no suggestion.
+    assert find(run(".env*\n!.env.example", "*\n!app"), "IP001")[0].suggestion.is_empty()
+}
+
+test "a deliberate docker exception is only informational" {
+    let found = find(run("*.pem", "**/*.pem\n!certs/server.pem"), "IP001")
+    assert found.len() == 1
+    assert found[0].severity == "info"
+    assert found[0].suggestion.is_empty()
+}
+
+test "rule hygiene" {
+    assert find(run("a\na", "**/a"), "IP002").len() == 1
+    assert find(run("a\n!a\na", "**/a"), "IP002").is_empty()
+    assert find(run("logs/\n!logs/keep.txt", "**/logs"), "IP003").len() == 1
+    assert find(run("logs/*\n!logs/keep.txt", "logs/*\n!logs/keep.txt"), "IP003").is_empty()
+    assert find(run("*.log\ndebug.log", "**/*.log"), "IP004").len() == 1
+    assert find(run("a[", ""), "IP005").len() == 1
+    assert find(run("", "a["), "IP005")[0].severity == "medium"
+    assert find(run("Build\nbuild", ""), "IP006").len() == 1
+}
+
+test "npm is reported separately and skips private packages" {
+    let input = rules_only(gitignore.parse("*.pem", ".gitignore", ""), dockerignore.parse("**/*.pem", ".dockerignore"))
+    input.manifest = "{}"
+    assert find(analyze(input), "IP008").is_empty()
+    input.has_npm = true
+    assert find(analyze(input), "IP008").len() == 1
+    input.manifest = std.text.join(["{\"private\":true", "}"], "")
+    assert find(analyze(input), "IP008").is_empty()
+}
+
+test "what-if lists only changed verdicts" {
+    let git = gitignore.parse("backup/", ".gitignore", "")
+    let after = dockerignore.parse("backup", ".dockerignore")
+    let changed = what_if(git, [], after)
+    assert !changed.is_empty()
+    for c in changed { assert c.path.starts_with("backup") && !c.before && c.after }
+}
+
+test "playground output matches the page contract" {
+    let doc = std.json.Value.parse(play("*.sql", "", "", "**/*.sql"))?
+    assert doc.get("findings")?.len() > 0
+    assert doc.get("examples")?.len() == (doc.get("tested")?.as_u64() ?? 0)
+    assert doc.get("changes")?.len() > 0
+    assert doc.get("explanation")?.get("git")?.as_bool() == .Some(true)
+}

@@ -1,0 +1,147 @@
+namespace generator
+
+// Files that commonly hold secrets, data or bulk output. They are tried in
+// every project, so a finding never depends on the rules naming them exactly.
+priv fn common() -> Vec<str> {
+    [
+        ".env", ".env.local", ".env.production", ".env.example", "config/.env.staging",
+        "services/api/.env", "secrets.json", "config/secrets.yaml", "credentials.json",
+        "id_rsa", "certs/server.key", "certs/server.pem", "keystore.jks",
+        "backup/customer-data.sql", "backup/customers.sql", "dump.sql", "data/app.db", "data/local.sqlite3",
+        "debug.log", "services/api/debug.log", "logs/app.log", "npm-debug.log",
+        "node_modules/pkg/index.js", "dist/private/settings.json", "dist/app.js", "build/output.bin",
+        "target/release/app", "coverage/index.html", "tmp/cache.tmp", ".idea/workspace.xml",
+        ".vscode/settings.json", ".DS_Store", "terraform.tfstate", ".aws/credentials", ".npmrc",
+        "src/main.go", "src/index.js", "package.json", "README.md", "Dockerfile",
+        "docs/notes with spaces.txt", "docs/r\u{e9}sum\u{e9}.pdf",
+    ]
+}
+
+// The end of a bracket class, or zero when it never closes.
+priv fn class_end(p: str, start: u64) -> u64 {
+    let i = start + 1
+    if i < p.len() && (p.byte(i) == '!' || p.byte(i) == '^') { i += 1 }
+    let first = i
+    while i < p.len() {
+        if p.byte(i) == ']' && i > first { return i + 1 }
+        if p.byte(i) == '[' && i + 1 < p.len() && p.byte(i + 1) == ':' {
+            i = (p.find_from(":]", i + 2) ?? p.len()) + 2
+            continue
+        }
+        if p.byte(i) == '\\' { i += 1 }
+        i += 1
+    }
+    0
+}
+
+priv fn member(class: str, docker: bool) -> str {
+    let all = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.~#+@"
+    for i in 0..all.len() {
+        if patterns.matches(class, all[i..i + 1], docker) { return all[i..i + 1].clone() }
+    }
+    ""
+}
+
+// Plausible text for one '*', chosen from what precedes it.
+priv fn word(so_far: str, variant: u64) -> str {
+    if so_far.ends_with(".env") { return if variant == 0 { ".local" } else if variant == 1 { ".production" } else { "" } }
+    if variant == 0 { "example" } else if variant == 1 { "customer-data" } else { "" }
+}
+
+/// Turn a glob into one concrete path. Variant 2 uses empty wildcards, which
+/// is the boundary case. An empty result means no example could be built.
+pub fn expand(p: str, variant: u64, docker: bool) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < p.len() {
+        let c = p.byte(i)
+        if c == '*' {
+            let start = i
+            while i < p.len() && p.byte(i) == '*' { i += 1 }
+            let opens = start == 0 || p.byte(start - 1) == '/'
+            if i - start >= 2 && opens && i < p.len() && p.byte(i) == '/' {
+                i += 1
+                out.push(if variant == 0 { "" } else if variant == 1 { "app/" } else { "services/api/" })
+            } else if i - start >= 2 && opens && i == p.len() {
+                out.push(if variant == 0 { "example.txt" } else if variant == 1 { "nested/example.json" } else { "a" })
+            } else {
+                let text = word(out, variant)
+                out.push(text)
+            }
+        } else if c == '?' {
+            out.push("a")
+            i += 1
+        } else if c == '[' {
+            let end = class_end(p, i)
+            if end == 0 || end > p.len() { return "" }
+            let text = member(p[i..end], docker)
+            if text.is_empty() { return "" }
+            out.push(text)
+            i = end
+        } else {
+            if c == '\\' {
+                i += 1
+                if i == p.len() { return "" }
+            }
+            let n = std.text.scalar_len(p.byte(i))
+            out.push(p[i..i + n])
+            i += n
+        }
+    }
+    out
+}
+
+priv fn keep(mut out: Vec<str>, base: str, path: str) {
+    let full = paths.join(base, path)
+    if paths.valid(full) { out.push(move full) }
+}
+
+/// Paths near one rule: matches, contents of a matching directory, deeper
+/// placements and a near miss. The caller still decides each path itself.
+pub fn samples(rule: core.Rule, docker: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for variant in 0..3 {
+        let name = expand(rule.pattern, variant, docker)
+        if name.is_empty() { continue }
+        let places: Vec<str> = if rule.anchored { [""] } else { ["", "app/", "services/api/"] }
+        for place in places {
+            let path = "$place$name"
+            // A directory rule never matches the file itself, so lead with contents.
+            if rule.dir {
+                keep(mut out, rule.base, "$path/example.txt")
+                keep(mut out, rule.base, path)
+            } else {
+                keep(mut out, rule.base, path)
+                keep(mut out, rule.base, "$path/example.txt")
+            }
+        }
+        keep(mut out, rule.base, "$name/nested/example.json")
+        keep(mut out, rule.base, "$name.old")
+    }
+    out
+}
+
+/// A deterministic corpus: rule samples in rule order, then common names.
+/// The limit bounds memory for very large configurations.
+pub fn generate_limited(git: [core.Rule], docker: [core.Rule], limit: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    // Common names go through first so a limit can never drop them.
+    let fixed = common()
+    for path in fixed { let _ = seen.insert(path.clone()) }
+    for side in 0..2 {
+        let rules = if side == 0 { git } else { docker }
+        for i in 0..rules.len() {
+            for path in samples(rules[i], side == 1) {
+                if out.len() + fixed.len() >= limit { break }
+                if seen.insert(path.clone()) { out.push(path.clone()) }
+            }
+        }
+    }
+    for path in fixed { out.push(path.clone()) }
+    out
+}
+
+pub fn generate(git: [core.Rule], docker: [core.Rule]) -> Vec<str> {
+    generate_limited(git, docker, 25000)
+}

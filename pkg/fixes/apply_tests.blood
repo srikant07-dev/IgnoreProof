@@ -1,0 +1,44 @@
+namespace fixes
+
+test "propose keeps bytes, line endings and git-kept files" {
+    let git = gitignore.parse("backup/\n*.env\n!sample.env", ".gitignore", "")
+    let corpus: Vec<str> = ["backup/a.sql", "x/backup/a.sql", "a.env", "sample.env", "main.js"]
+    let plan = propose("# keep\r\ndist", ["**/backup", "**/*.env", "a.env", "a.env", "!main.js", "nothing"], git, corpus)
+    assert plan.updated == "# keep\r\ndist\r\n**/backup\r\na.env\r\n"
+    assert plan.resolved.len() == 2
+    assert plan.skipped.len() == 4
+}
+
+test "apply backs up, writes and restores" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text(".dockerignore", "dist\n")?
+        let backup = apply(".dockerignore", "dist\n", true, "dist\nx\n")?
+        assert std.sys.Fs.read_text(".dockerignore")? == "dist\nx\n"
+        assert std.sys.Fs.read_text(backup)? == "dist\n"
+        // A second run must not overwrite the first backup.
+        let other = apply(".dockerignore", "dist\nx\n", true, "y\n")?
+        assert other != backup
+        assert std.sys.Fs.read_text(backup)? == "dist\n"
+        assert restore(".dockerignore", "dist\n", true)
+        assert std.sys.Fs.read_text(".dockerignore")? == "dist\n"
+    }
+}
+
+test "apply refuses a file edited in the meantime" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text(".dockerignore", "edited\n")?
+        let refused = try { apply(".dockerignore", "old\n", true, "new\n")?; false } catch { Refused { restored, .. } => restored }
+        assert refused
+        assert std.sys.Fs.read_text(".dockerignore")? == "edited\n"
+        let appeared = try { apply(".dockerignore", "", false, "new\n")?; false } catch { Refused { .. } => true }
+        assert appeared
+    }
+}
+
+test "a new file is created without a backup and removed on restore" {
+    provide { std.sys.MemFs } {
+        assert apply(".dockerignore", "", false, "x\n")? == ""
+        assert restore(".dockerignore", "", false)
+        assert !std.sys.Fs.exists(".dockerignore")?
+    }
+}

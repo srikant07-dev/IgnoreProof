@@ -1,0 +1,36 @@
+/// The browser owns all buffers. One WebAssembly instance handles one request.
+namespace playground
+
+/// Copy complete UTF-8 output only. Return the space required, including when
+/// the caller's buffer is too small. Zero is reserved for an invalid request.
+priv fn write_result(result: str, mut dest: [u8]) -> u64 {
+    if result.len() <= dest.len() {
+        for i in 0..result.len() {
+            dest[i] = result.byte(i)
+        }
+    }
+    result.len()
+}
+
+@export("ip_analyze")
+pub fn analyze(git: [u8], docker: [u8], path: [u8], extra: [u8], mut dest: [u8]) -> u64 {
+    if git.len() + docker.len() + path.len() + extra.len() > 65536 {
+        return 0
+    }
+    let g = std.text.from_utf8_slice(git) catch { std.Malformed { .. } => { return 0 } }
+    let d = std.text.from_utf8_slice(docker) catch { std.Malformed { .. } => { return 0 } }
+    let p = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => { return 0 } }
+    let e = std.text.from_utf8_slice(extra) catch { std.Malformed { .. } => { return 0 } }
+    write_result(analyzer.play(g, d, p, e), mut dest)
+}
+
+test "web output preserves unicode and leaves a short buffer untouched" {
+    let msg = "é/例"
+    let buf: Vec<u8> = Vec.filled(8, 0)
+    assert write_result(msg, mut buf.items.slice_mut(0, 1)) == msg.len()
+    assert buf[0] == 0
+    assert write_result(msg, mut buf.items.slice_mut(0, 8)) == msg.len()
+    for i in 0..msg.len() {
+        assert buf[i] == msg.byte(i)
+    }
+}

@@ -1,0 +1,103 @@
+namespace patterns
+
+// Each row lists the accepted paths first, then the rejected paths. These
+// are hand-selected, including a concrete negative for each boundary.
+test "glob acceptance matrix" {
+    let rows: Vec<str> = [
+        "*|x a.b .é 😀 x-y aa|a/b /b / a/ a/b/c é/é",
+        "?|a 1 . ? * !|é 😀 a/b ab / 00",
+        "??|ab 01 é 12 .x ü|😀 中文 あ a /x a/",
+        "?.*|a.zip 1. !.é .. ... b...|.zip x/y z ü.txt abc.txt /.",
+        "*.*|.env a.b . .. .a.b α.b|no dot ü x/.a a./ zip",
+        "*.log|.log a.log é.log log.log a.LOG.log -x.log|log a.LOG ab.log. a.log/ a.log.txt .logs",
+        "a*b|ab a-b a.b aαb aaab a*b|b a ba axby a/b Axb",
+        "a*b*c|abc a1bc ab23c a11b22c a*b*c abbbc abcc|ac bac ab abc/ a/bc",
+        "x/*/z|x/y/z x/.x/z x/a.b/z x/1/z x/δ/z x/xyz/z|x/z x/a/b/z xx/y/z a/x/y/z x/y/zz x/y/z/a",
+        "x/**/z|x/z x/y/z x/a/b/z x/1/z x/.a/z x/é/ä/z|x xz x/aaz y/x/z x/y/z/a y/z",
+        "**/z|z a/z x/y/z 0/z .foo/z é/ü/z|az xz x/z/y y/z/zz .z Z",
+        "x/**|x/y x/z/a x/0 x/.a x/é/ü x/z/z/z|x y/x b/xx y/x/a X/1 x.y",
+        "**|x x/y .foo x/y/z ü/δ a.b",
+        "a**b|ab a.b a01b a*b a???b abbb|a/b a/x/b ax/b xb a ba",
+        "a[abc]b|aab abb acb|aaab aaa ab a0b adb a/b",
+        "a[!0-9]b|aab a.b abb a-b a?b a$$b|a1b a5b a7b a9b a0b a/b",
+        "[^x]*|a é _ 1 ab X|x xx xy x.x x? x-x",
+        "[a-z][0-9]|a0 z9 c4 f5 m1 b2|A0 0a a A1 é0 a00",
+        "[[:digit:]]*|0 12 3x 4.1 0a 99|a .0 -1 x0 １ ١",
+        "[[:alpha:]]|a z Z A u F|0 1 . ! é 中",
+        "[[:xdigit:]]|A f 9 0 F e|g G ! x é -",
+        "[-abc]*|- -abc a bcd cca apple|d D e f z !",
+        "[]a]*|] ]] ]x a abc aaa|b [ c d x !",
+    ]
+    for row in rows {
+        let groups = row.split("|")
+        for path in groups[1].split(" ") { assert matches(groups[0], path, false) }
+        if groups.len() > 2 {
+            for path in groups[2].split(" ") { assert !matches(groups[0], path, false) }
+        }
+    }
+}
+
+test "literal escapes and invalid classes" {
+    assert matches("", "", false)
+    assert matches("*", "", false)
+    assert !matches("?", "", false)
+    assert !matches("[", "x", false)
+    assert !matches("[!a", "b", false)
+    assert !matches("\\", "\\", false)
+    assert matches("\\[", "[", false)
+    assert matches("\\!", "!", false)
+    assert matches("\\#", "#", false)
+    assert matches("\\?", "?", false)
+    assert matches("\\*", "*", false)
+    assert matches("\\\\", "\\", false)
+    assert matches("trailing\\ ", "trailing ", false)
+    assert !valid("a\\", false)
+    assert !valid("a[]", false)
+    assert !valid("[]", true)
+    assert !valid("[z", true)
+    assert valid("x[a-c]?", false)
+    assert valid("[[:alnum:]]", false)
+    assert valid("\\#", false)
+}
+
+test "Docker scalar handling and double stars" {
+    assert matches("?", "é", true)
+    assert matches("?", "中", true)
+    assert matches("?", "😀", true)
+    assert !matches("??", "é", true)
+    assert !matches("??", "😀", true)
+    assert matches("??", "é😀", true)
+    assert matches("x?z", "xδz", true)
+    assert matches("??/x", "éü/x", true)
+    assert matches("[é]", "é", true)
+    assert matches("[α-ω]", "β", true)
+    assert !matches("[α-ω]", "a", true)
+    assert matches("[!abc]", "!", true)
+    assert !matches("[!abc]", "d", true)
+    assert matches("[^abc]", "d", true)
+    assert matches("**/abc", "abc", true)
+    assert !matches("**/abc", "ababc", true)
+    assert matches("**abc", "prefixabc", true)
+    assert matches("abc**", "abc/folder", true)
+    assert matches("x/**/z", "x/z", true)
+    assert matches("x/**/z", "x/y/w/z", true)
+    assert !matches("x/**/z", "x/az", true)
+}
+
+test "Docker reads escaped letters as regular expressions" {
+    assert !matches("\\a", "a", true)
+    assert matches("\\a", "a", false)
+    assert !matches("foo\\bar", "foobar", true)
+    assert !matches("foo\\bar", "foo/bar", true)
+    assert matches("x\\d", "x1", true)
+    assert !matches("x\\d", "xd", true)
+    assert matches("a\\Wb", "a/b", true)
+    assert matches("[\\d]", "7", true)
+    assert matches("foo\\b/x", "foo/x", true)
+    assert matches("\\*", "*", true)
+    assert !valid("C:\\Users", true)
+    assert valid("C:\\Users", false)
+    assert !valid("[*]", true)
+    assert regex_escape("foo\\bar")
+    assert !regex_escape("\\\\a \\#b")
+}

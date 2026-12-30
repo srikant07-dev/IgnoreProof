@@ -1,0 +1,107 @@
+namespace gitignore
+
+// Only unescaped final spaces are trimmed. A leading space and an escaped
+// comment or negation marker belong to the filename.
+priv fn line_text(raw: str, first: bool) -> str {
+    let start: u64 = 0
+    if first && raw.len() >= 3 && raw.byte(0) == 239 && raw.byte(1) == 187 && raw.byte(2) == 191 { start = 3 }
+    let end = raw.len()
+    if end > start && raw.byte(end - 1) == '\r' { end -= 1 }
+    while end > start && raw.byte(end - 1) == ' ' {
+        let before = end - 1
+        while before > start && raw.byte(before - 1) == '\\' { before -= 1 }
+        if (end - 1 - before) % 2 == 1 { break }
+        end -= 1
+    }
+    raw[start..end].clone()
+}
+
+pub fn parse(text: str, source: str, base: str) -> Vec<core.Rule> {
+    let out: Vec<core.Rule> = []
+    let number: i64 = 0
+    for raw in text.split("\n") {
+        number += 1
+        let line = line_text(raw, number == 1)
+        if line.is_empty() || line.starts_with("#") { continue }
+        let neg = line.starts_with("!")
+        let start: u64 = if neg { 1 } else { 0 }
+        let dir = line.ends_with("/")
+        let end = if dir { line.len() - 1 } else { line.len() }
+        let root = start < end && line.byte(start) == '/'
+        if root { start += 1 }
+        let pattern = line[start..end].clone()
+        let anchored = root || pattern.contains("/")
+        out.push(core.Rule {
+            source: source.clone(), line: number, base: base.clone(),
+            pattern: move pattern, neg: neg, dir: dir, anchored: anchored,
+        })
+    }
+    out
+}
+
+// Match one directory or file. An anchored rule uses its path relative
+// to the rule file. Unanchored patterns see only the final component.
+priv fn applies(rule: core.Rule, item: str, name: str, directory: bool) -> bool {
+    if rule.dir && !directory { return false }
+    if rule.pattern.is_empty() { return false }
+    let start: u64 = 0
+    if !rule.base.is_empty() {
+        if item.len() <= rule.base.len() || !item.starts_with(rule.base) || item.byte(rule.base.len()) != '/' { return false }
+        start = rule.base.len() + 1
+    }
+    if !rule.anchored { return patterns.matches(rule.pattern, name, false) }
+    patterns.matches(rule.pattern, item[start..item.len()], false)
+}
+
+// Check each ancestor from the root down. Git cannot descend into an
+// excluded parent. Only a rule matching the parent itself can reopen it.
+priv fn evaluate(rules: [core.Rule], path: str, explain: bool, file_is_dir: bool) -> core.Decision {
+    let start: u64 = 0
+    let trace = ""
+    for end in 0..=path.len() {
+        let parent = end < path.len()
+        if parent && path.byte(end) != '/' { continue }
+        let item = path[0..end]
+        let name = path[start..end]
+        let index: i64 = -1
+        let ignored = false
+        let depth: u64 = 0
+        for i in 0..rules.len() {
+            let rule = rules[i]
+            if !applies(rule, item, name, parent || file_is_dir) { continue }
+            if explain {
+                let action = if rule.neg { "include" } else { "ignore" }
+                trace.push("${rule.source}:${rule.line} $action $item\n")
+            }
+            // A deeper .gitignore wins regardless of discovery order.
+            if rule.base.len() >= depth {
+                depth = rule.base.len()
+                index = i.to_i64()
+                ignored = !rule.neg
+            }
+        }
+        if !parent || ignored {
+            return core.Decision { ignored: ignored, index: index, trace: move trace }
+        }
+        start = end + 1
+    }
+    core.Decision { ignored: false, index: -1, trace: "" }
+}
+
+pub fn decide(rules: [core.Rule], path: str) -> core.Decision {
+    evaluate(rules, path, true, false)
+}
+
+pub fn ignored(rules: [core.Rule], path: str) -> bool {
+    evaluate(rules, path, false, false).ignored
+}
+
+/// The verdict and deciding rule without a trace.
+pub fn verdict(rules: [core.Rule], path: str) -> core.Decision {
+    evaluate(rules, path, false, false)
+}
+
+/// The verdict for a directory of this name, without a trace.
+pub fn directory(rules: [core.Rule], path: str) -> core.Decision {
+    evaluate(rules, path, false, true)
+}

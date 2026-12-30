@@ -1,0 +1,41 @@
+namespace generator
+
+test "expansion covers typical and boundary wildcards" {
+    assert expand("*.sql", 0, false) == "example.sql"
+    assert expand("*.sql", 2, false) == ".sql"
+    assert expand(".env*", 0, false) == ".env.local"
+    assert expand(".env*", 2, false) == ".env"
+    assert expand("**/logs", 1, false) == "app/logs"
+    assert expand("a/**", 1, false) == "a/nested/example.json"
+    assert expand("x[!a-c]?", 0, false) == "xda"
+    assert expand("x[[:digit:]]", 0, false) == "x0"
+    assert expand("\\!keep", 0, false) == "!keep"
+    assert expand("a[", 0, false) == ""
+    assert expand("\u{e9}*", 2, false) == "\u{e9}"
+}
+
+test "samples stay valid, unique and in rule order" {
+    let git: Vec<core.Rule> = [
+        core.Rule { source: ".gitignore", line: 1, base: "", pattern: "cache", neg: false, dir: true, anchored: false },
+        core.Rule { source: "sub/.gitignore", line: 1, base: "sub", pattern: "x.txt", neg: false, dir: false, anchored: true },
+    ]
+    let all = generate(git, [])
+    assert all[0] == "cache/example.txt"
+    assert all.contains("services/api/cache/example.txt")
+    assert all.contains("sub/x.txt")
+    assert !all.contains("sub/app/x.txt")
+    assert all.contains(".env.production")
+    let seen: Set<str> = Set.new()
+    for path in all {
+        assert paths.valid(path)
+        assert seen.insert(path.clone())
+    }
+    assert generate(git, []).len() == all.len()
+}
+
+test "a limit keeps the common names" {
+    let git: Vec<core.Rule> = [core.Rule { source: ".gitignore", line: 1, base: "", pattern: "zz", neg: false, dir: false, anchored: false }]
+    let few = generate_limited(git, [], 1)
+    assert few.contains(".env")
+    assert !few.contains("zz")
+}

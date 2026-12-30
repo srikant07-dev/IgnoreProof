@@ -1,0 +1,27 @@
+name: IgnoreProof
+description: Find files Git ignores that could still enter a Docker build.
+inputs:
+  directory:
+    description: Project directory to scan
+    default: .
+  dockerfile:
+    description: Dockerfile whose ignore file applies
+    default: Dockerfile
+  fail-on:
+    description: high, medium, low, info or never
+    default: high
+runs:
+  using: composite
+  steps:
+    # Built from source until there is a published release to download.
+    - shell: bash
+      run: bash "$GITHUB_ACTION_PATH/tools/install-blood.sh" "$RUNNER_TEMP/blood"
+    - shell: bash
+      working-directory: ${{ github.action_path }}
+      run: blood build cli.main --release -o "$RUNNER_TEMP/ignoreproof"
+    - shell: bash
+      env:
+        DIR: ${{ inputs.directory }}
+        DOCKERFILE: ${{ inputs.dockerfile }}
+        LEVEL: ${{ inputs.fail-on }}
+      run: '"$RUNNER_TEMP/ignoreproof" scan --dir "$DIR" --dockerfile "$DOCKERFILE" --fail-on "$LEVEL" --plain'

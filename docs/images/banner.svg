@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 400" role="img" aria-labelledby="t d">
+<title id="t">IgnoreProof</title><desc id="d">A dripping red edge above the name IgnoreProof. A large drop carries the file name .env.</desc>
+<style>
+.s{font-family:'Segoe UI',system-ui,-apple-system,Helvetica,Arial,sans-serif}.m{font-family:Consolas,'SF Mono',Menlo,'DejaVu Sans Mono',monospace}
+.f{animation:f 4.5s ease-in infinite}.b{animation-delay:1.6s}.c{animation-delay:3s}
+@keyframes f{0%{transform:translateY(0);opacity:0}8%{opacity:1}80%{opacity:1}100%{transform:translateY(300px);opacity:0}}
+@media (prefers-reduced-motion:reduce){.f{animation:none;opacity:0}}
+</style>
+<defs><linearGradient id="r" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7d0a1c"/><stop offset="1" stop-color="#e11d3f"/></linearGradient>
+<radialGradient id="g" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#e11d3f" stop-opacity=".38"/><stop offset="1" stop-color="#e11d3f" stop-opacity="0"/></radialGradient>
+<clipPath id="k"><rect width="1200" height="400" rx="18"/></clipPath></defs>
+<g clip-path="url(#k)">
+<rect width="1200" height="400" fill="#140b10"/><circle cx="975" cy="225" r="250" fill="url(#g)"/>
+<g fill="#e11d3f"><path class="f" d="M160 62c8 13 12 18 12 25a12 12 0 0 1-24 0c0-7 4-12 12-25z"/><path class="f b" d="M700 72c8 13 12 18 12 25a12 12 0 0 1-24 0c0-7 4-12 12-25z"/><path class="f c" d="M1130 72c7 11 10 16 10 22a10 10 0 0 1-20 0c0-6 3-11 10-22z"/></g>
+<path fill="url(#r)" d="M0 0H1200V34C1175 34 1160 38 1152 52C1148 60 1146 84 1130 84C1114 84 1114 58 1106 48C1090 30 1050 30 1010 34C960 38 930 28 880 32C840 35 830 60 815 60C798 60 800 36 780 34C750 31 726 36 718 54C713 66 714 92 700 92C685 92 687 62 678 50C660 30 600 34 550 32C500 30 480 40 470 58C466 66 464 76 454 76C442 76 444 58 436 48C420 28 340 32 290 34C230 36 190 28 180 52C175 64 175 86 160 86C144 86 146 60 138 48C124 30 60 34 0 34Z"/>
+<path fill="url(#r)" d="M975 108C1022 176 1058 212 1058 262A83 83 0 0 1 892 262C892 212 928 176 975 108Z"/>
+<path d="M916 268a58 58 0 0 0 30 46" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="7" stroke-linecap="round"/>
+<text class="m" x="975" y="272" text-anchor="middle" font-size="42" font-weight="700" fill="#fff">.env</text>
+<text class="s" x="70" y="212" font-size="96" font-weight="800" letter-spacing="-3" fill="#fff">Ignore<tspan fill="#ff5b74">Proof</tspan></text>
+<text class="s" x="75" y="284" font-size="30" fill="#f3dfe3">Your ignore rules are bleeding files.</text>
+<text class="s" x="75" y="324" font-size="30" fill="#f3dfe3">Find the leaks before those files exist.</text>
+</g></svg>

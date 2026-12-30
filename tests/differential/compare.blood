@@ -1,0 +1,289 @@
+namespace differential
+
+// Compare the engines with Git and Moby on generated, handwritten and real rules.
+// Usage: differential WORK MODULE RUNNER MANUAL REAL SEED CASES PATHS
+
+struct Bad { message: str }
+
+struct Random { state: u64 }
+
+fn next(mut r: Random, n: u64) -> u64 {
+    r.state = (r.state * 48271) % 2147483647
+    (r.state / 7) % n
+}
+
+fn pick(mut r: Random, items: [str]) -> str { items[next(mut r, items.len())].clone() }
+
+struct Case {
+    git: str
+    nested: str
+    docker: str
+    paths: Vec<str>
+}
+
+fn part(mut r: Random) -> str {
+    let out = ""
+    for _ in 0..next(mut r, 3) + 1 {
+        out.push(pick(mut r, ["a", "b", "c", "ab", "foo", ".env", ".log", "*", "*", "?", "[ab]", "[!a]", "[^b]", "[a-c]", "\\a", "x y", "\u{e9}", "-", "[[:alpha:]]", "\\d", "\\b", "\\.", "\\*", "\\W", "[\\w]", "[a.b]", "$$", "+", "("]))
+    }
+    out
+}
+
+fn rule(mut r: Random) -> str {
+    let out = ""
+    if next(mut r, 4) == 0 { out.push("!") }
+    if next(mut r, 4) == 0 { out.push("/") }
+    let n = next(mut r, 3) + 1
+    for i in 0..n {
+        if i > 0 { out.push("/") }
+        if next(mut r, 6) == 0 { out.push("**") } else {
+            let p = part(mut r)
+            out.push(p)
+        }
+    }
+    if next(mut r, 5) == 0 { out.push("/") }
+    if next(mut r, 40) == 0 { out.push(" ") }
+    if next(mut r, 60) == 0 { out.push("[") }
+    out
+}
+
+fn rules(mut r: Random) -> str {
+    let out = ""
+    let eol = if next(mut r, 5) == 0 { "\r\n" } else { "\n" }
+    for _ in 0..next(mut r, 6) + 1 {
+        if next(mut r, 12) == 0 { out.push("# note$eol") }
+        let line = rule(mut r)
+        out.push(line)
+        out.push(eol)
+    }
+    out
+}
+
+fn random_path(mut r: Random) -> str {
+    let out = ""
+    for i in 0..next(mut r, 4) + 1 {
+        if i > 0 { out.push("/") }
+        for _ in 0..next(mut r, 2) + 1 {
+            out.push(pick(mut r, ["a", "b", "c", "ab", "foo", ".env", ".log", "d", "x y", "\u{e9}", "-", "A", "z", "1", "$$", "+", "(", "."]))
+        }
+    }
+    out
+}
+
+fn all_git(c: Case) -> Vec<core.Rule> {
+    let out = gitignore.parse(c.git, ".gitignore", "")
+    for r in gitignore.parse(c.nested, "a/.gitignore", "a") { out.push(r.clone()) }
+    out
+}
+
+// Fill up with paths near the rules first, then random ones, without repeats.
+fn fill(mut c: Case, mut r: Random, want: u64) {
+    let seen: Set<str> = Set.new()
+    // Git checks "a" on disk, where it is a folder in cases with a nested file.
+    let _ = seen.insert("a")
+    for p in c.paths { let _ = seen.insert(p.clone()) }
+    let near: Vec<str> = []
+    for x in all_git(c) { for p in generator.samples(x, false) { near.push(p.clone()) } }
+    for x in dockerignore.parse(c.docker, "x") { for p in generator.samples(x, true) { near.push(p.clone()) } }
+    for p in near {
+        if c.paths.len() >= want * 2 / 3 { break }
+        if usable(p) && seen.insert(p.clone()) { c.paths.push(p.clone()) }
+    }
+    let tries: u64 = 0
+    while c.paths.len() < want && tries < want * 40 {
+        tries += 1
+        let p = random_path(mut r)
+        if usable(p) && seen.insert(p.clone()) { c.paths.push(move p) }
+    }
+}
+
+// Git quotes some names in its output, and Windows arguments cannot hold others.
+fn usable(p: str) -> bool {
+    if !paths.valid(p) || p.len() > 200 { return false }
+    // Windows folds case and drops final dots, so these name other files on disk.
+    if p == "A" || p.starts_with("A/") || p.contains("./") || p.ends_with(".") { return false }
+    for i in 0..p.len() {
+        let c = p.byte(i)
+        if c < 32 || c == '"' || c == '\\' || c == '*' || c == '?' || c == '<' || c == '>' || c == '|' || c == ':' { return false }
+    }
+    true
+}
+
+fn read(path: str) -> str needs { std.sys.Fs } fails { Bad } {
+    std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => { fail Bad { message: "cannot read $path" } } }
+}
+
+fn write(path: str, text: str) needs { std.sys.Fs } fails { Bad } {
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => { fail Bad { message: "cannot write $path" } } }
+}
+
+fn make(path: str) needs { std.sys.Fs } fails { Bad } {
+    std.sys.Fs.make_dir_all(path) catch { std.sys.IoError { .. } => { fail Bad { message: "cannot create $path" } } }
+}
+
+fn command(program: str, args: [str]) -> std.sys.Command {
+    let c = std.sys.command(program)
+    for a in args { c.args.push(a.clone()) }
+    c
+}
+
+fn exited(o: std.sys.Output, want: u8) -> bool {
+    match o.status { .Code(code) => code == want, _ => false }
+}
+
+fn run_all(move commands: Vec<std.sys.Command>) -> Vec<std.sys.Output> needs { std.sys.Process } fails { Bad } {
+    std.sys.run_batch(commands, 6) catch { std.sys.IoError { path, .. } => { fail Bad { message: "cannot run $path" } } }
+}
+
+fn load(manual: str, real: str, seed: u64, count: u64, want: u64) -> Vec<Case> needs { std.sys.Fs } fails { Bad } {
+    let cases: Vec<Case> = []
+    let r = Random { state: seed }
+    for line in read(manual)?.split("\n") {
+        let row = line.trim().split("|")
+        if row.len() < 2 { continue }
+        let text = row[0].replace(";", "\n")
+        let listed: Vec<str> = []
+        for i in 1..row.len() { if usable(row[i]) && !listed.contains(row[i]) { listed.push(row[i].clone()) } }
+        cases.push(Case { git: text.clone(), nested: "", docker: move text, paths: move listed })
+    }
+    let entries = std.sys.Fs.list(real) catch { std.sys.IoError { .. } => { fail Bad { message: "cannot list $real" } } }
+    for e in entries {
+        if !e.name.ends_with(".txt") { continue }
+        let text = read("$real/${e.name}")?
+        let c = Case { git: text.clone(), nested: "", docker: move text, paths: [] }
+        fill(mut c, mut r, 400)
+        cases.push(move c)
+    }
+    for _ in 0..count {
+        let nested = if next(mut r, 3) == 0 { rules(mut r) } else { "" }
+        let g = rules(mut r)
+        // Sharing the text a third of the time exposes format differences.
+        let d = if next(mut r, 3) == 0 { g.clone() } else { rules(mut r) }
+        let c = Case { git: move g, nested: move nested, docker: move d, paths: [] }
+        fill(mut c, mut r, want)
+        cases.push(move c)
+    }
+    cases
+}
+
+fn ask_git(work: str, cases: [Case]) -> Set<str> needs { std.sys.Process } fails { Bad } {
+    let fixed: Vec<str> = ["-C", work.clone(), "-c", "core.ignorecase=false", "-c", "core.quotepath=false", "-c", "core.excludesFile=", "check-ignore", "--no-index", "--"]
+    let commands: Vec<std.sys.Command> = []
+    let args: Vec<str> = fixed.clone()
+    let size: u64 = 0
+    for i in 0..cases.len() {
+        for p in cases[i].paths {
+            let full = "c$i/$p"
+            size += full.len() + 3
+            args.push(move full)
+            if size > 24000 {
+                commands.push(command("git", args))
+                args = fixed.clone()
+                size = 0
+            }
+        }
+    }
+    if size > 0 { commands.push(command("git", args)) }
+    let out: Set<str> = Set.new()
+    for o in run_all(move commands)? {
+        // One means that nothing in the batch was ignored.
+        if !exited(o, 0) && !exited(o, 1) { fail Bad { message: "git failed: ${o.stderr}" } }
+        for line in o.stdout.split("\n") { if !line.is_empty() { let _ = out.insert(line.clone()) } }
+    }
+    out
+}
+
+fn compare(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Bad } {
+    if args.len() != 8 { fail Bad { message: "usage: differential WORK MODULE RUNNER MANUAL REAL SEED CASES PATHS" } }
+    let work = args[0].clone()
+    if std.sys.Fs.exists(work) ?? true { fail Bad { message: "$work already exists" } }
+    let seed = std.num.parse_u64(args[5]) ?? 1
+    let cases = load(args[3], args[4], seed, std.num.parse_u64(args[6]) ?? 0, std.num.parse_u64(args[7]) ?? 0)?
+    make(work)?
+    for i in 0..cases.len() {
+        let c = cases[i]
+        make(if c.nested.is_empty() { "$work/c$i" } else { "$work/c$i/a" })?
+        write("$work/c$i/.gitignore", c.git)?
+        if !c.nested.is_empty() { write("$work/c$i/a/.gitignore", c.nested)? }
+        write("$work/c$i/.dockerignore", c.docker)?
+        write("$work/c$i.paths", std.text.join(c.paths, "\n"))?
+    }
+    let made = run_all([command("git", ["init", "-q", work.clone()])])?
+    if !exited(made[0], 0) { fail Bad { message: "git init failed" } }
+    let git = ask_git(work, cases)?
+    let moby = run_all([command("node", [args[2].clone(), args[1].clone(), work.clone(), "${cases.len()}"])])?
+    if !exited(moby[0], 0) { fail Bad { message: "moby failed: ${moby[0].stderr}" } }
+    let docker: Set<str> = Set.new()
+    for line in moby[0].stdout.split("\n") { if !line.is_empty() { let _ = docker.insert(line.clone()) } }
+
+    let total: u64 = 0
+    let docker_total: u64 = 0
+    let git_hits: u64 = 0
+    let docker_hits: u64 = 0
+    let git_bad: u64 = 0
+    let docker_bad: u64 = 0
+    let rejected: u64 = 0
+    let reject_bad: u64 = 0
+    let printed: u64 = 0
+    for i in 0..cases.len() {
+        let c = cases[i]
+        let g = all_git(c)
+        let d = dockerignore.parse(c.docker, ".dockerignore")
+        let invalid = false
+        for x in d { if !patterns.valid(x.pattern, true) { invalid = true } }
+        let refused = docker.contains("$i\t")
+        // Moby compiles lazily. It skips an exception while a path is included
+        // and any other rule while it is excluded, so a bad rule goes unnoticed
+        // until some path reaches it in the opposite state.
+        let idle = true
+        for k in 0..d.len() {
+            if patterns.valid(d[k].pattern, true) { continue }
+            for p in c.paths { if dockerignore.ignored(d[0..k], p) == d[k].neg { idle = false } }
+        }
+        if refused != invalid && !(invalid && idle) {
+            reject_bad += 1
+            if printed < 30 {
+                printed += 1
+                std.sys.Stdio.eprintln("REJECT case $i moby=$refused ours=$invalid\n${c.docker}")
+            }
+        }
+        if refused { rejected += 1 }
+        for p in c.paths {
+            total += 1
+            let ours = gitignore.ignored(g, p)
+            let theirs = git.contains("c$i/$p")
+            if theirs { git_hits += 1 }
+            if ours != theirs {
+                git_bad += 1
+                if printed < 30 {
+                    printed += 1
+                    std.sys.Stdio.eprintln("GIT case $i path '$p' git=$theirs ours=$ours\n${c.git}--nested\n${c.nested}")
+                }
+            }
+            if refused { continue }
+            docker_total += 1
+            let mine = dockerignore.ignored(d, p)
+            let other = docker.contains("$i\t$p")
+            if other { docker_hits += 1 }
+            if mine != other {
+                docker_bad += 1
+                if printed < 30 {
+                    printed += 1
+                    std.sys.Stdio.eprintln("DOCKER case $i path '$p' moby=$other ours=$mine\n${c.docker}")
+                }
+            }
+        }
+    }
+    let line = "seed=$seed cases=${cases.len()} git_compared=$total git_ignored=$git_hits git_mismatches=$git_bad docker_compared=$docker_total docker_ignored=$docker_hits docker_mismatches=$docker_bad docker_files_rejected=$rejected reject_mismatches=$reject_bad\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line)) catch { std.sys.IoError { .. } => { fail Bad { message: "cannot write output" } } }
+    if git_bad + docker_bad + reject_bad > 0 { 1 } else { 0 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { compare(std.os.args())? } catch { Bad { message } => {
+            std.sys.Stdio.eprintln("differential: $message")
+            2
+        } }
+    }
+}

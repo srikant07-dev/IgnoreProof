@@ -1,0 +1,6 @@
+Package {
+    name: "npmoracle"
+    caps: [.Fs, .Env, .Stdio, .Process, .Clock]
+    entry: "npmoracle.main"
+    deps: [Dep { name: "core" }, Dep { name: "gitignore" }, Dep { name: "npmignore" }]
+}

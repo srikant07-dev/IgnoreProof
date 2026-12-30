@@ -1,0 +1,280 @@
+namespace patterns
+
+// The dynamic program keeps a single bit per path prefix. Match bytes for
+// Git and advance by a UTF-8 scalar for Docker's '?' and bracket classes.
+priv fn previous(path: str, end: u64, docker: bool) -> u64 {
+    let start = end - 1
+    if docker {
+        while start > 0 && (path.byte(start) & 192) == 128 { start -= 1 }
+    }
+    start
+}
+
+priv fn code(s: str, at: u64, docker: bool) -> u32 {
+    let lead = s.byte(at).to_u32()
+    if !docker || lead < 128 { return lead }
+    let n = std.text.scalar_len(s.byte(at))
+    let value = lead & (if n == 2 { 31 } else if n == 3 { 15 } else { 7 })
+    for i in 1..n { value = value * 64 + (s.byte(at + i).to_u32() & 63) }
+    value
+}
+
+priv fn named(name: str, ch: u32) -> bool {
+    let upper = ch >= 'A' && ch <= 'Z'
+    let lower = ch >= 'a' && ch <= 'z'
+    let digit = ch >= '0' && ch <= '9'
+    let graph = ch >= 33 && ch <= 126
+    match name {
+        "digit" => digit,
+        "alpha" => upper || lower,
+        "alnum" => upper || lower || digit,
+        "upper" => upper,
+        "lower" => lower,
+        "space" => ch == 32 || (ch >= 9 && ch <= 13),
+        "blank" => ch == 32 || ch == 9,
+        "xdigit" => digit || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F'),
+        "cntrl" => ch < 32 || ch == 127,
+        "graph" => graph,
+        "print" => graph || ch == 32,
+        "punct" => graph && !lower && !upper && !digit,
+        _ => false,
+    }
+}
+
+// Moby hands an escaped letter or digit to Go's regular expression compiler,
+// so "\\d" is any digit and "\\b" a word boundary, never a plain letter.
+priv fn special(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c >= 128
+}
+
+priv fn shorthand(c: u8) -> bool { c == 'd' || c == 'D' || c == 's' || c == 'S' || c == 'w' || c == 'W' }
+
+priv fn zero_width(c: u8) -> bool { c == 'b' || c == 'B' || c == 'A' || c == 'z' }
+
+priv fn control(c: u8) -> u32 {
+    if c == 'a' { 7 } else if c == 't' { 9 } else if c == 'n' { 10 } else if c == 'v' { 11 } else if c == 'f' { 12 } else if c == 'r' { 13 } else { 0 }
+}
+
+priv fn short_hit(c: u8, ch: u32) -> bool {
+    match c {
+        'd' => named("digit", ch),
+        'D' => !named("digit", ch),
+        's' => ch != 11 && named("space", ch),
+        'S' => ch == 11 || !named("space", ch),
+        'w' => ch == '_' || named("alnum", ch),
+        'W' => ch != '_' && !named("alnum", ch),
+        _ => false,
+    }
+}
+
+priv fn boundary(path: str, at: u64) -> bool {
+    let before = at > 0 && short_hit('w', path.byte(at - 1).to_u32())
+    let after = at < path.len() && short_hit('w', path.byte(at).to_u32())
+    before != after
+}
+
+/// True when Docker reads part of this pattern as a regular expression.
+pub fn regex_escape(pattern: str) -> bool {
+    let i: u64 = 0
+    while i + 1 < pattern.len() {
+        if pattern.byte(i) == '\\' {
+            if special(pattern.byte(i + 1)) { return true }
+            i += 1
+        }
+        i += 1
+    }
+    false
+}
+
+priv struct ClassResult { pub end: u64, pub hit: bool }
+
+// The first closing bracket is literal in a Git class. An unterminated
+// class must not accidentally turn into an all-matching negated one.
+priv fn bracket(p: str, start: u64, ch: u32, docker: bool) -> ClassResult {
+    let i = start + 1
+    let neg = i < p.len() && (p.byte(i) == '^' || (!docker && p.byte(i) == '!'))
+    if neg { i += 1 }
+    let first = i
+    let found = false
+    while i < p.len() {
+        let escaped: u32 = 0
+        if p.byte(i) == ']' && i > first {
+            return ClassResult { end: i + 1, hit: found != neg }
+        }
+        if p.byte(i) == '[' && i + 1 < p.len() && p.byte(i + 1) == ':' {
+            let stop = p.find_from(":]", i + 2) ?? p.len()
+            if stop < p.len() {
+                if named(p[i + 2..stop], ch) { found = true }
+                i = stop + 2
+                continue
+            }
+        }
+        if p.byte(i) == '\\' {
+            i += 1
+            if i >= p.len() { break }
+            if docker && shorthand(p.byte(i)) {
+                if short_hit(p.byte(i), ch) { found = true }
+                i += 1
+                continue
+            }
+            if docker && special(p.byte(i)) {
+                escaped = control(p.byte(i))
+                if escaped == 0 { break }
+            }
+        } else if docker && (p.byte(i) == '*' || p.byte(i) == '?') {
+            // Moby expands these inside a class into an unrelated expression.
+            break
+        }
+        let low = if escaped > 0 { escaped } else { code(p, i, docker) }
+        i += if docker { std.text.scalar_len(p.byte(i)) } else { 1 }
+        if i + 1 < p.len() && p.byte(i) == '-' && p.byte(i + 1) != ']' {
+            i += 1
+            if p.byte(i) == '\\' {
+                i += 1
+                if i >= p.len() || (docker && special(p.byte(i))) { break }
+            }
+            let high = code(p, i, docker)
+            i += if docker { std.text.scalar_len(p.byte(i)) } else { 1 }
+            if low <= ch && ch <= high { found = true }
+        } else if low == ch { found = true }
+    }
+    ClassResult { end: 0, hit: false }
+}
+
+pub fn valid(pattern: str, docker: bool) -> bool {
+    if pattern.is_empty() || pattern.contains("\0") { return false }
+    let i: u64 = 0
+    while i < pattern.len() {
+        if pattern.byte(i) == '[' {
+            i = bracket(pattern, i, 0, docker).end
+            if i == 0 { return false }
+        } else {
+            if pattern.byte(i) == '\\' {
+                i += 1
+                if i == pattern.len() { return false }
+                let c = pattern.byte(i)
+                if docker && special(c) && !shorthand(c) && !zero_width(c) && control(c) == 0 { return false }
+            }
+            i += 1
+        }
+    }
+    true
+}
+
+// '**/' consumes either zero or more complete components. In contrast,
+// ordinary '*' can extend a match only up to the next path separator.
+priv fn star(mut row: Vec<bool>, path: str, cross: bool, components: bool) {
+    let open = row[0]
+    for j in 0..path.len() {
+        if components {
+            if open && path.byte(j) == '/' { row[j + 1] = true }
+            if row[j + 1] { open = true }
+        } else if row[j] && (cross || path.byte(j) != '/') {
+            row[j + 1] = true
+        }
+    }
+}
+
+priv fn special_glob(c: u8) -> bool { c == '*' || c == '?' || c == '[' || c == ']' || c == '\\' }
+
+// Reject on the plain text at either end before doing any real work. The tail
+// stops at "/", since "**/" can also match nothing, and at an escaped byte.
+priv fn hopeless(pattern: str, path: str) -> bool {
+    let i: u64 = 0
+    while i < pattern.len() && !special_glob(pattern.byte(i)) {
+        if i >= path.len() || pattern.byte(i) != path.byte(i) { return true }
+        i += 1
+    }
+    let n: u64 = 1
+    while n < pattern.len() {
+        let at = pattern.len() - n
+        let c = pattern.byte(at)
+        if special_glob(c) || c == '/' || pattern.byte(at - 1) == '\\' { return false }
+        if n > path.len() || path.byte(path.len() - n) != c { return true }
+        n += 1
+    }
+    false
+}
+
+// A standalone glob matcher, independent of anchoring and ancestor rules.
+pub fn matches(pattern: str, path: str, docker: bool) -> bool {
+    if !pattern.contains("*") && !pattern.contains("?") && !pattern.contains("[") && !pattern.contains("\\") {
+        return pattern == path
+    }
+    // Moby optimizes **literal into suffix comparisons, including **/name.
+    if docker && pattern.starts_with("**") {
+        let suffix = pattern[2..pattern.len()]
+        if !suffix.contains("*") && !suffix.contains("?") && !suffix.contains("[") && !suffix.contains("\\") {
+            return path.ends_with(suffix) || (suffix.starts_with("/") && path == suffix[1..suffix.len()])
+        }
+    }
+    if hopeless(pattern, path) { return false }
+    let row: Vec<bool> = Vec.filled(path.len() + 1, false)
+    row[0] = true
+    let i: u64 = 0
+    while i < pattern.len() {
+        let token = pattern.byte(i)
+        if token == '*' {
+            let start = i
+            i += 1
+            while i < pattern.len() && pattern.byte(i) == '*' && (!docker || i == start + 1) { i += 1 }
+            let slash = i < pattern.len() && pattern.byte(i) == '/'
+            let cross = i - start >= 2 && (docker || ((start == 0 || pattern.byte(start - 1) == '/') && (slash || i == pattern.len())))
+            if cross && slash { i += 1 }
+            star(mut row, path, cross, cross && i < pattern.len())
+            continue
+        }
+        let is_class = token == '['
+        let one = token == '?'
+        let next = i + 1
+        let escape: u8 = 0
+        if is_class {
+            next = bracket(pattern, i, 0, docker).end
+            if next == 0 { return false }
+        } else if token == '\\' {
+            i += 1
+            if i == pattern.len() { return false }
+            next = i + 1
+            if docker && special(pattern.byte(i)) {
+                escape = pattern.byte(i)
+                if zero_width(escape) {
+                    for k in 0..=path.len() {
+                        let holds = if escape == 'A' { k == 0 } else if escape == 'z' { k == path.len() } else { boundary(path, k) == (escape == 'b') }
+                        if !holds { row[k] = false }
+                    }
+                    i = next
+                    continue
+                }
+            }
+        }
+        let j = path.len()
+        let live = false
+        while j > 0 {
+            let begin = previous(path, j, docker && (is_class || one || escape > 0))
+            let ok = false
+            if row[begin] && (!docker || (!one && !is_class && escape == 0) || path.is_char_boundary(j)) {
+                if one {
+                    ok = path.byte(begin) != '/'
+                } else if is_class {
+                    ok = (docker || path.byte(begin) != '/') && bracket(pattern, i, code(path, begin, docker), docker).hit
+                } else if escape > 0 {
+                    let ch = code(path, begin, docker)
+                    ok = if shorthand(escape) { short_hit(escape, ch) } else { control(escape) == ch && ch > 0 }
+                } else {
+                    ok = pattern.byte(i) == path.byte(begin)
+                }
+            }
+            row[j] = ok
+            if ok { live = true }
+            j -= 1
+        }
+        if !live { return false }
+        row[0] = false
+        i = next
+    }
+    row[path.len()]
+}
+
+pub fn r#match(pattern: str, path: str, docker: bool) -> bool {
+    matches(pattern, path, docker)
+}

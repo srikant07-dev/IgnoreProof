@@ -1,0 +1,61 @@
+namespace explain
+
+/// Stable identifiers. Never reuse a number for a different meaning.
+pub fn title(id: str) -> str {
+    match id {
+        "IP001" => "Git-ignored path can enter the Docker build context",
+        "IP002" => "Duplicate rule",
+        "IP003" => "Exception has no effect",
+        "IP004" => "Rule is made redundant by others",
+        "IP005" => "Malformed or misleading pattern",
+        "IP006" => "Rules differ only by letter case",
+        "IP007" => "Dockerfile without an ignore file",
+        "IP008" => "Git-ignored path can enter the npm package",
+        _ => "Unknown diagnostic",
+    }
+}
+
+pub fn ids() -> Vec<str> {
+    ["IP001", "IP002", "IP003", "IP004", "IP005", "IP006", "IP007", "IP008"]
+}
+
+/// Lower numbers are more severe. Unknown names sort last.
+pub fn rank(severity: str) -> u64 {
+    match severity { "high" => 0, "medium" => 1, "low" => 2, "info" => 3, _ => 4 }
+}
+
+priv fn ends(name: str, list: [str]) -> bool {
+    for s in list { if name.ends_with(s) { return true } }
+    false
+}
+
+/// Judge a path by its name only. High means it commonly holds credentials
+/// or customer data. Low means bulky or regenerable output.
+pub fn severity(path: str) -> str {
+    let lower = std.text.ascii_lower_str(path)
+    let parts = lower.split("/")
+    let name = parts[parts.len() - 1].clone()
+    if ends(name, [".example", ".sample", ".template", ".pub"]) { return "low" }
+    if name.starts_with(".env") || name.contains("secret") || name.contains("credential") || name.starts_with("id_rsa") || name.starts_with("id_ed25519") || name == ".npmrc" || name == ".netrc" {
+        return "high"
+    }
+    if ends(name, [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".sql", ".sqlite", ".sqlite3", ".db", ".tfstate", ".bak", ".dump"]) {
+        return "high"
+    }
+    for part in parts {
+        if part == "backup" || part == "backups" || part == "secrets" || part == ".aws" || part == ".ssh" { return "high" }
+        if part == "node_modules" || part == "__pycache__" || part == ".cache" || part == ".idea" || part == ".vscode" { return "low" }
+    }
+    if name == ".ds_store" || ends(name, [".pyc", ".o", ".obj", ".swp"]) { return "low" }
+    "medium"
+}
+
+/// The rule that settled a decision, as "file:line  pattern".
+pub fn deciding(rules: [core.Rule], d: core.Decision) -> str {
+    if d.index < 0 { return "No rule matched" }
+    let r = rules[d.index.to_u64()]
+    let mark = if r.neg { "!" } else { "" }
+    let tail = if r.dir { "/" } else { "" }
+    let head = if r.anchored && !r.pattern.contains("/") && r.source.ends_with(".gitignore") { "/" } else { "" }
+    "${r.source}:${r.line}  $mark$head${r.pattern}$tail"
+}

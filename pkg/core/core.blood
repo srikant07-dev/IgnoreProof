@@ -1,0 +1,52 @@
+namespace core
+
+pub struct Rule {
+    pub source: str
+    pub line: i64
+    pub base: str
+    pub pattern: str
+    pub neg: bool
+    pub dir: bool
+    pub anchored: bool
+}
+
+pub struct Decision {
+    pub ignored: bool
+    pub index: i64
+    pub trace: str
+}
+
+
+/// One diagnostic. Severity is "high", "medium", "low" or "info".
+/// An empty path, source or suggestion means that field does not apply.
+pub struct Finding {
+    pub id: str
+    pub severity: str
+    pub path: str
+    pub source: str
+    pub line: i64
+    pub message: str
+    pub suggestion: str
+}
+
+/// The two independent verdicts for a hypothetical untracked file.
+pub struct Row {
+    pub path: str
+    pub git: bool
+    pub docker: bool
+}
+
+/// A Docker verdict that a proposed rule would alter.
+pub struct Change {
+    pub path: str
+    pub before: bool
+    pub after: bool
+}
+
+/// Every output format renders this value. The analysis is always sampled.
+pub struct Report {
+    pub findings: Vec<Finding>
+    pub rows: Vec<Row>
+    pub rules: u64
+    pub tested: u64
+}

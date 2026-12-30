@@ -1,0 +1,107 @@
+namespace integration
+
+// Apply and roll back fixes on real files. Usage: integration WORK REAL SHARD SHARDS
+// WORK must not exist yet. REAL holds .gitignore samples named *.txt.
+
+struct Bad { message: str }
+
+struct Tally { scenarios: u64, applied: u64, unchanged: u64, refused: u64, paths: u64, failures: u64 }
+
+fn check(mut t: Tally, ok: bool, what: str) needs { std.sys.Stdio } {
+    if !ok {
+        t.failures += 1
+        std.sys.Stdio.eprintln("FAIL $what")
+    }
+}
+
+fn read(path: str) -> str needs { std.sys.Fs } fails { Bad } {
+    std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => { fail Bad { message: "cannot read $path" } } }
+}
+
+fn write(path: str, text: str) needs { std.sys.Fs } fails { Bad } {
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => { fail Bad { message: "cannot write $path" } } }
+}
+
+// A fix may only add exclusions, and only of paths that Git ignores too.
+// The corpus is regenerated from the new file, so it holds unseen paths.
+fn compare(mut t: Tally, git: [core.Rule], old: str, new: str, name: str) needs { std.sys.Stdio } {
+    let before = dockerignore.parse(old, ".dockerignore")
+    let after = dockerignore.parse(new, ".dockerignore")
+    for p in generator.generate(git, after) {
+        t.paths += 1
+        let was = dockerignore.ignored(before, p)
+        let now = dockerignore.ignored(after, p)
+        if was && !now { check(mut t, false, "$name brings back $p") }
+        if !was && now && !gitignore.directory(git, p).ignored { check(mut t, false, "$name drops $p, which Git keeps") }
+    }
+}
+
+fn scenario(mut t: Tally, dir: str, git_text: str, original: str, existed: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Bad } {
+    t.scenarios += 1
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => { fail Bad { message: "cannot create $dir" } } }
+    let git = gitignore.parse(git_text, ".gitignore", "")
+    let report = analyzer.analyze(analyzer.rules_only(git.clone(), dockerignore.parse(original, ".dockerignore")))
+    let additions: Vec<str> = []
+    for f in report.findings { if f.id == "IP001" && !f.suggestion.is_empty() && !additions.contains(f.suggestion) { additions.push(f.suggestion.clone()) } }
+    let corpus: Vec<str> = []
+    for r in report.rows { corpus.push(r.path.clone()) }
+    let plan = fixes.propose(original, additions, git, corpus)
+    if plan.updated == original {
+        t.unchanged += 1
+        return
+    }
+    compare(mut t, git, original, plan.updated, dir)
+    let file = "$dir/.dockerignore"
+    if existed { write(file, original)? }
+
+    let backup = fixes.apply(file, original, existed, plan.updated) catch { fixes.Refused { reason, .. } => { fail Bad { message: reason } } }
+    t.applied += 1
+    check(mut t, read(file)? == plan.updated, "$dir content")
+    check(mut t, if existed { read(backup)? == original } else { backup.is_empty() }, "$dir backup")
+    check(mut t, fixes.restore(file, original, existed), "$dir restore")
+    let there = std.sys.Fs.exists(file) catch { std.sys.IoError { .. } => { fail Bad { message: "cannot inspect $file" } } }
+    check(mut t, there == existed, "$dir existence after restore")
+    if existed { check(mut t, read(file)? == original, "$dir bytes after restore") }
+
+    // Someone edits the file between the scan and the write.
+    let edited = "$original# edited\n"
+    write(file, edited)?
+    let refused = try {
+        let _ = fixes.apply(file, original, existed, plan.updated)?
+        false
+    } catch { fixes.Refused { restored, .. } => restored }
+    check(mut t, refused && read(file)? == edited, "$dir concurrent edit")
+    if refused { t.refused += 1 }
+}
+
+fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Bad } {
+    if args.len() != 4 { fail Bad { message: "usage: integration WORK REAL SHARD SHARDS" } }
+    let shard = std.num.parse_u64(args[2]) ?? 0
+    let shards = std.num.parse_u64(args[3]) ?? 1
+    let seen: u64 = 0
+    let work = args[0].clone()
+    if std.sys.Fs.exists(work) ?? true { fail Bad { message: "$work already exists" } }
+    let entries = std.sys.Fs.list(args[1]) catch { std.sys.IoError { .. } => { fail Bad { message: "cannot list ${args[1]}" } } }
+    let t = Tally { scenarios: 0, applied: 0, unchanged: 0, refused: 0, paths: 0, failures: 0 }
+    for e in entries {
+        if !e.name.ends_with(".txt") { continue }
+        seen += 1
+        if seen % shards != shard { continue }
+        let git = read("${args[1]}/${e.name}")?
+        scenario(mut t, "$work/${e.name}-new", git, "", false)?
+        scenario(mut t, "$work/${e.name}-lf", git, "node_modules\n*.log", true)?
+        scenario(mut t, "$work/${e.name}-crlf", git, "\u{feff}dist\r\n!dist/keep.txt\r\n", true)?
+    }
+    let line = "scenarios=${t.scenarios} applied_and_rolled_back=${t.applied} nothing_to_fix=${t.unchanged} concurrent_edits_refused=${t.refused} paths_checked=${t.paths} failures=${t.failures}\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line)) catch { std.sys.IoError { .. } => { fail Bad { message: "cannot write output" } } }
+    if t.failures > 0 { 1 } else { 0 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { run(std.os.args())? } catch { Bad { message } => {
+            std.sys.Stdio.eprintln("integration: $message")
+            2
+        } }
+    }
+}

@@ -1,0 +1,43 @@
+namespace paths
+
+/// Whether a path is a usable relative file path with slash separators.
+/// Git's own directory never holds project files, so it is refused too.
+pub fn valid(path: str) -> bool {
+    if path.is_empty() || path.len() > 4096 || path.contains("\0") { return false }
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." || part == ".git" { return false }
+    }
+    true
+}
+
+/// Turn user input into the engines' form. Accept Windows separators and a
+/// leading "./". Refuse absolute paths and anything that leaves the root.
+pub fn normalize(input: str) -> Option<str> {
+    let text = input.replace("\\", "/")
+    if text.starts_with("/") || (text.len() > 1 && text.byte(1) == ':') { return .None }
+    let parts: Vec<str> = []
+    for part in text.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." {
+            if parts.is_empty() { return .None }
+            let _ = parts.pop() ?? ""
+            continue
+        }
+        parts.push(part.clone())
+    }
+    let out = std.text.join(parts, "/")
+    if !valid(out) { return .None }
+    .Some(out)
+}
+
+pub fn join(base: str, name: str) -> str {
+    if base.is_empty() { return name.clone() }
+    "$base/$name"
+}
+
+/// The final component.
+pub fn leaf(path: str) -> str {
+    let i = path.len()
+    while i > 0 && path.byte(i - 1) != '/' { i -= 1 }
+    path[i..path.len()].clone()
+}

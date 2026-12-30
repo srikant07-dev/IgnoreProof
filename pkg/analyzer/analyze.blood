@@ -1,0 +1,290 @@
+namespace analyzer
+
+/// Everything one analysis needs, already read by the caller.
+pub struct Input {
+    pub git: Vec<core.Rule>
+    pub docker: Vec<core.Rule>
+    pub npm: Vec<core.Rule>
+    /// Compare against Docker. False when a project has no Docker files.
+    pub use_docker: bool
+    /// A Dockerfile exists but no ignore file applies to it.
+    pub bare_dockerfile: bool
+    /// The root package.json text, or empty.
+    pub manifest: str
+    pub has_npm: bool
+}
+
+pub fn rules_only(move git: Vec<core.Rule>, move docker: Vec<core.Rule>) -> Input {
+    Input { git: move git, docker: move docker, npm: [], use_docker: true, bare_dockerfile: false, manifest: "", has_npm: false }
+}
+
+/// Rewrite a Git rule for Docker. Git matches a bare name at any depth, but
+/// Docker anchors every pattern at the context root, so it needs "**/".
+/// Docker also negates classes with "^" and gives escaped letters a meaning.
+pub fn translate(rule: core.Rule) -> str {
+    let body = ""
+    let p = rule.pattern
+    let i: u64 = 0
+    while i < p.len() {
+        if p.byte(i) == '\\' && i + 1 < p.len() {
+            if patterns.regex_escape(p[i..i + 2]) {
+                i += 1
+                continue
+            }
+            // Ignore-file escapes are always ASCII here.
+            body.push(p[i..i + 2])
+            i += 2
+            continue
+        }
+        if p[i..p.len()].starts_with("[!") {
+            body.push("[^")
+            i += 2
+            continue
+        }
+        let n = std.text.scalar_len(p.byte(i))
+        body.push(p[i..i + n])
+        i += n
+    }
+    if !rule.anchored { body = "**/$body" }
+    paths.join(rule.base, body)
+}
+
+// Offer a rule only when the edited file excludes the example, keeps every
+// sampled file that Git keeps, and brings nothing back. A directory rule may
+// also catch a file of the same name.
+priv fn safe(block: str, text: [core.Rule], example: str, git: [core.Rule], kept: [str]) -> bool {
+    let lines = dockerignore.parse(block, "proposed")
+    for r in lines { if !patterns.valid(r.pattern, true) { return false } }
+    let first = block.contains("\n!")
+    let after: Vec<core.Rule> = []
+    if first { for r in lines { after.push(r.clone()) } }
+    for r in text { after.push(r.clone()) }
+    if !first { for r in lines { after.push(r.clone()) } }
+    if !dockerignore.ignored(after, example) { return false }
+    for path in kept {
+        // A path that no new line matches keeps its present verdict.
+        if !dockerignore.touches(lines, path) { continue }
+        if dockerignore.ignored(after, path) && !gitignore.directory(git, path).ignored { return false }
+    }
+    true
+}
+
+// The exception that keeps a path: its own, or that of the nearest parent.
+priv fn rescuer(git: [core.Rule], path: str) -> i64 {
+    let end = path.len()
+    while end > 0 {
+        if end == path.len() || path.byte(end) == '/' {
+            let d = gitignore.directory(git, path[0..end])
+            if d.index >= 0 { return d.index }
+        }
+        end -= 1
+    }
+    -1
+}
+
+// Translate the rule, then carry over only the Git exceptions that rescue a
+// sampled file from it. Return nothing rather than a rule that is too broad.
+priv fn suggest(rule: core.Rule, docker: [core.Rule], example: str, git: [core.Rule], kept: [str]) -> str {
+    let line = translate(rule)
+    let alone = dockerignore.parse(line, "proposed")
+    if alone.len() != 1 || alone[0].neg || !patterns.valid(alone[0].pattern, true) { return "" }
+    let rescues: Set<i64> = Set.new()
+    for path in kept {
+        if !dockerignore.ignored(alone, path) { continue }
+        if gitignore.directory(git, path).ignored { continue }
+        let index = rescuer(git, path)
+        if index < 0 { return "" }
+        let _ = rescues.insert(index)
+    }
+    let block = move line
+    for i in 0..git.len() {
+        if !rescues.contains(i.to_i64()) { continue }
+        let exception = translate(git[i])
+        block.push("\n!$exception")
+    }
+    if safe(block, docker, example, git, kept) { block } else { "" }
+}
+
+priv struct Group { pub index: i64, pub path: str, pub count: u64, pub intended: bool }
+
+// Shallow paths read best. Near misses such as "x.old" are poor headlines.
+priv fn path_depth(path: str) -> u64 { path.split("/").len() + (if path.ends_with(".old") { 500 } else { 0 }) }
+
+priv fn group(mut groups: Vec<Group>, mut slots: Map<i64, u64>, index: i64, path: str, intended: bool) {
+    // Keep deliberate exceptions apart from paths nobody mentioned.
+    let id = index * 2 + (if intended { 1 } else { 0 })
+    if slots.lookup(id) is .Some(at) {
+        groups[at].count += 1
+        // Show the most serious example, and the shallowest among equals.
+        let old = explain.rank(explain.severity(groups[at].path)) * 1000 + path_depth(groups[at].path)
+        if explain.rank(explain.severity(path)) * 1000 + path_depth(path) < old { groups[at].path = path.clone() }
+        return
+    }
+    let _ = slots.insert(id, groups.len())
+    groups.push(Group { index: index, path: path.clone(), count: 1, intended: intended })
+}
+
+priv fn sampled(count: u64) -> str {
+    if count == 1 { "1 sampled path" } else { "$count sampled paths" }
+}
+
+priv fn note(id: str, severity: str, rule: core.Rule, message: str) -> core.Finding {
+    core.Finding { id: id.clone(), severity: severity.clone(), path: "", source: rule.source.clone(), line: rule.line, message: message.clone(), suggestion: "" }
+}
+
+priv fn shown(rule: core.Rule) -> str {
+    let mark = if rule.neg { "!" } else { "" }
+    let tail = if rule.dir { "/" } else { "" }
+    "$mark${rule.pattern}$tail"
+}
+
+// Rule-by-rule checks. Effects are judged on samples made from that rule, so
+// "no effect" is a prompt to look, not a proof.
+priv fn hygiene(mut out: Vec<core.Finding>, rules: [core.Rule], docker: bool) {
+    let exact: Map<str, u64> = Map.new()
+    let folded: Map<str, u64> = Map.new()
+    let work = rules.to_vec()
+    for i in 0..rules.len() {
+        let rule = rules[i]
+        if rule.pattern.is_empty() { continue }
+        if !patterns.valid(rule.pattern, docker) {
+            let effect = if docker { "Docker rejects such a pattern, which stops the build." } else { "Git never matches it." }
+            out.push(note("IP005", if docker { "medium" } else { "low" }, rule, "The pattern ${shown(rule)} is malformed. $effect"))
+            continue
+        }
+        if docker && patterns.regex_escape(rule.pattern) {
+            out.push(note("IP005", "medium", rule, "${shown(rule)} has a backslash before a letter or digit. On Linux and macOS, Docker reads that as a regular expression escape. Use / between folders."))
+        }
+        let key = "${rule.source}\n${rule.neg}${rule.dir}${rule.anchored}\n${rule.pattern}"
+        let low = std.text.ascii_lower_str(key)
+        let duplicate = false
+        if exact.lookup(key) is .Some(at) {
+            // An opposite rule in between can make the repeat meaningful.
+            duplicate = true
+            for j in at + 1..i { if rules[j].neg != rule.neg { duplicate = false } }
+            if duplicate { out.push(note("IP002", "info", rule, "${shown(rule)} repeats line ${rules[at].line}.")) }
+        } else if folded.lookup(low) is .Some(at) {
+            out.push(note("IP006", "info", rule, "${shown(rule)} differs from line ${rules[at].line} only by case. Case-insensitive file systems treat them alike, but Docker builds on Linux do not."))
+        }
+        let _ = exact.insert(move key, i)
+        let _ = folded.insert(move low, i)
+        if duplicate { continue }
+        let hit = false
+        let useful = false
+        work[i].pattern = ""
+        for path in generator.samples(rule, docker) {
+            let with = if docker { dockerignore.ignored(rules, path) } else { gitignore.ignored(rules, path) }
+            let without = if docker { dockerignore.ignored(work, path) } else { gitignore.ignored(work, path) }
+            if with == (!rule.neg) { hit = true }
+            if with != without { useful = true }
+        }
+        work[i].pattern = rule.pattern.clone()
+        if useful { continue }
+        if rule.neg {
+            let why = if docker { "Nothing it matches was excluded, or a later rule excludes it again." } else { "Nothing it matches was excluded, or a parent directory is excluded, which Git never re-enters." }
+            out.push(note("IP003", "low", rule, "${shown(rule)} re-includes no sampled path. $why"))
+        } else if hit {
+            out.push(note("IP004", "info", rule, "Other rules already exclude every path sampled for ${shown(rule)}."))
+        } else {
+            out.push(note("IP004", "info", rule, "Later rules cancel ${shown(rule)} for every sampled path."))
+        }
+    }
+}
+
+priv fn private_package(manifest: str) -> bool {
+    let doc: std.json.Value = std.json.Value.parse(manifest) ?? .Null
+    if !doc.is_object() { return true }
+    if doc.get_view("private") is .Some(v) { return v.as_bool() ?? false }
+    false
+}
+
+pub fn analyze(input: Input) -> core.Report {
+    let corpus = generator.generate(input.git, input.docker)
+    let findings: Vec<core.Finding> = []
+    let rows: Vec<core.Row> = []
+    let kept: Vec<str> = []
+    let groups: Vec<Group> = []
+    let slots: Map<i64, u64> = Map.new()
+    let packed: Vec<Group> = []
+    let packed_slots: Map<i64, u64> = Map.new()
+    let use_npm = !input.manifest.is_empty() && !private_package(input.manifest)
+    let policy = npmignore.parse_manifest(input.manifest)
+    for path in corpus {
+        let g = gitignore.verdict(input.git, path)
+        let d = dockerignore.verdict(input.docker, path)
+        rows.push(core.Row { path: path.clone(), git: g.ignored, docker: d.ignored })
+        if !g.ignored {
+            if !d.ignored { kept.push(path.clone()) }
+            continue
+        }
+        if input.use_docker && !d.ignored {
+            group(mut groups, mut slots, g.index, path, d.index >= 0)
+        }
+        if use_npm && explain.severity(path) == "high" && !npmignore.evaluate(policy, input.npm, input.git, input.has_npm, path).ignored {
+            group(mut packed, mut packed_slots, g.index, path, false)
+        }
+    }
+    if input.bare_dockerfile {
+        findings.push(core.Finding { id: "IP007", severity: "medium", path: "", source: "Dockerfile", line: 0, message: "No .dockerignore applies, so the whole context directory is sent to the builder.", suggestion: "" })
+    }
+    for g in groups {
+        let rule = input.git[g.index.to_u64()]
+        let level = explain.severity(g.path)
+        let message = "Git ignores this path through ${shown(rule)}, but no Docker rule excludes it. ${sampled(g.count)} affected."
+        let fix = ""
+        if g.intended {
+            level = "info"
+            message = "Git ignores this path through ${shown(rule)}, but a Docker exception includes it on purpose. ${sampled(g.count)} affected."
+        } else {
+            fix = suggest(rule, input.docker, g.path, input.git, kept)
+        }
+        findings.push(core.Finding { id: "IP001", severity: move level, path: g.path.clone(), source: rule.source.clone(), line: rule.line, message: move message, suggestion: move fix })
+    }
+    for g in packed {
+        let rule = input.git[g.index.to_u64()]
+        findings.push(core.Finding { id: "IP008", severity: "high", path: g.path.clone(), source: rule.source.clone(), line: rule.line, message: "Git ignores this path through ${shown(rule)}, but npm would publish it. ${sampled(g.count)} affected.", suggestion: "" })
+    }
+    hygiene(mut findings, input.git, false)
+    hygiene(mut findings, input.docker, true)
+    let ordered: Vec<core.Finding> = []
+    for level in 0..5 {
+        for f in findings { if explain.rank(f.severity) == level { ordered.push(f.clone()) } }
+    }
+    core.Report { findings: move ordered, rows: move rows, rules: input.git.len() + input.docker.len() + input.npm.len(), tested: corpus.len() }
+}
+
+/// Compare Docker verdicts before and after appending rules to its file.
+pub fn what_if(git: [core.Rule], before: [core.Rule], after: [core.Rule]) -> Vec<core.Change> {
+    let out: Vec<core.Change> = []
+    for path in generator.generate(git, after) {
+        let was = dockerignore.ignored(before, path)
+        let now = dockerignore.ignored(after, path)
+        if was != now { out.push(core.Change { path: path.clone(), before: was, after: now }) }
+    }
+    out
+}
+
+/// The browser entry point. Same analysis, one JSON document.
+pub fn play(git_text: str, docker_text: str, path: str, extra: str) -> str {
+    let git = gitignore.parse(git_text, ".gitignore", "")
+    let docker = dockerignore.parse(docker_text, ".dockerignore")
+    let changes: Vec<core.Change> = []
+    if !extra.trim().is_empty() {
+        changes = what_if(git, docker, dockerignore.parse(dockerignore.place(docker_text, extra), ".dockerignore"))
+    }
+    let input = rules_only(git.clone(), docker.clone())
+    let report = analyze(input)
+    let target = paths.normalize(path) ?? ""
+    if target.is_empty() {
+        target = "config/example.txt"
+        for f in report.findings {
+            if !f.path.is_empty() {
+                target = f.path.clone()
+                break
+            }
+        }
+    }
+    let g = gitignore.decide(git, target)
+    let d = dockerignore.decide(docker, target)
+    reports.playground(report, changes, target, g, d)
+}

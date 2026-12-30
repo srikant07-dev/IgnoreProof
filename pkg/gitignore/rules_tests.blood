@@ -1,0 +1,28 @@
+namespace gitignore
+
+test "parents, exceptions and nesting" {
+    let rules = parse("logs/\n!logs/keep\n*.tmp\n!a.tmp", ".gitignore", "")
+    assert ignored(rules, "logs/keep")
+    assert ignored(rules, "x/logs/y")
+    assert !ignored(rules, "logs")
+    assert ignored(rules, "b.tmp")
+    assert !ignored(rules, "x/a.tmp")
+    let deep = parse("!b.tmp\n/only", "sub/.gitignore", "sub")
+    // A nested file wins even when it was read first.
+    let all: Vec<core.Rule> = []
+    for r in deep { all.push(r.clone()) }
+    for r in rules { all.push(r.clone()) }
+    assert !ignored(all, "sub/b.tmp")
+    assert ignored(all, "b.tmp")
+    assert ignored(all, "sub/only")
+    assert !ignored(all, "sub/x/only")
+}
+
+test "line parsing" {
+    let rules = parse("\u{feff}a \r\n#c\n\\#d\nx\\ \n\n!/e/", ".gitignore", "")
+    assert rules.len() == 4
+    assert rules[0].pattern == "a"
+    assert ignored(rules, "#d")
+    assert ignored(rules, "x ")
+    assert rules[3].neg && rules[3].dir && rules[3].anchored && rules[3].line == 6
+}

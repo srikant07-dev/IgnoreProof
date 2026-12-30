@@ -1,0 +1,154 @@
+namespace reports
+
+pub const VERSION: str = "0.1.0"
+
+/// A JSON string literal, quotes included.
+pub fn quote(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, s)
+    out.to_str() ?? "\"\""
+}
+
+priv fn list(items: Vec<str>) -> str {
+    "[${std.text.join(items, ",")}]"
+}
+
+priv fn findings(report: core.Report) -> str {
+    let out: Vec<str> = []
+    for f in report.findings {
+        out.push("{\"id\":${quote(f.id)},\"severity\":${quote(f.severity)},\"title\":${quote(explain.title(f.id))},\"path\":${quote(f.path)},\"source\":${quote(f.source)},\"line\":${f.line},\"message\":${quote(f.message)},\"suggestion\":${quote(f.suggestion)}}")
+    }
+    list(out)
+}
+
+pub fn changes(items: [core.Change]) -> str {
+    let out: Vec<str> = []
+    for c in items { out.push("{\"path\":${quote(c.path)},\"before\":${c.before},\"after\":${c.after}}") }
+    list(out)
+}
+
+pub fn json(report: core.Report) -> str {
+    "{\"tool\":\"ignoreproof\",\"version\":${quote(VERSION)},\"method\":\"SAMPLED\",\"rules\":${report.rules},\"tested\":${report.tested},\"findings\":${findings(report)}}\n"
+}
+
+/// Show differing paths first, since the browser table is long.
+pub fn playground(report: core.Report, changed: [core.Change], path: str, g: core.Decision, d: core.Decision) -> str {
+    let rows: Vec<str> = []
+    for pass in 0..2 {
+        for r in report.rows {
+            if (r.git != r.docker) == (pass == 0) { rows.push("{\"path\":${quote(r.path)},\"git\":${r.git},\"docker\":${r.docker}}") }
+        }
+    }
+    let why = "{\"path\":${quote(path)},\"git\":${g.ignored},\"git_trace\":${quote(g.trace)},\"docker\":${d.ignored},\"docker_trace\":${quote(d.trace)}}"
+    "{\"rules\":${report.rules},\"tested\":${report.tested},\"findings\":${findings(report)},\"examples\":${list(rows)},\"changes\":${changes(changed)},\"explanation\":$why}"
+}
+
+// Percent-encode everything outside the unreserved set, keeping slashes.
+priv fn uri(path: str) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = ""
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '.' || c == '-' || c == '_' || c == '~' {
+            out.push(path[i..i + 1])
+        } else {
+            let hi = (c / 16).to_u64()
+            let lo = (c % 16).to_u64()
+            out.push("%")
+            out.push(digits[hi..hi + 1])
+            out.push(digits[lo..lo + 1])
+        }
+    }
+    out
+}
+
+priv fn level(severity: str) -> str {
+    match severity { "high" => "error", "medium" => "warning", _ => "note" }
+}
+
+/// SARIF 2.1.0 for code-scanning services.
+pub fn sarif(report: core.Report) -> str {
+    let rules: Vec<str> = []
+    for id in explain.ids() { rules.push("{\"id\":${quote(id)},\"shortDescription\":{\"text\":${quote(explain.title(id))}}}") }
+    let results: Vec<str> = []
+    for f in report.findings {
+        let text = f.message.clone()
+        if !f.path.is_empty() { text = "${f.path}: ${f.message}" }
+        if !f.suggestion.is_empty() { text.push(" Suggested Docker rule: ${f.suggestion.replace("\n", " then ")}") }
+        // SARIF lines start at one. Findings about a whole file omit the region.
+        let area = if f.line > 0 { ",\"region\":{\"startLine\":${f.line}}" } else { "" }
+        let print = quote("${f.id}:${f.source}:${f.path}:${f.message}")
+        results.push("{\"ruleId\":${quote(f.id)},\"level\":${quote(level(f.severity))},\"message\":{\"text\":${quote(text)}},\"locations\":[{\"physicalLocation\":{\"artifactLocation\":{\"uri\":${quote(uri(f.source))}}$area}}],\"partialFingerprints\":{\"ignoreproof/v1\":$print}}")
+    }
+    "{\"$$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{\"tool\":{\"driver\":{\"name\":\"IgnoreProof\",\"version\":${quote(VERSION)},\"rules\":${list(rules)}}},\"results\":${list(results)}}]}\n"
+}
+
+/// Escape untrusted text for HTML content and quoted attributes.
+pub fn escape(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+pub fn html(report: core.Report, project: str) -> str {
+    let out = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\"><meta name=\"color-scheme\" content=\"light dark\"><title>IgnoreProof report</title><style>"
+    out.push(":root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem;overflow-wrap:anywhere}code{font-family:ui-monospace,Consolas,monospace}details{border:1px solid #8886;border-radius:6px;margin:.6rem 0;padding:.6rem .9rem}summary{cursor:pointer}.tag{font-weight:600;margin-right:.5rem}.high .tag{color:light-dark(#b3261e,#ffb4ab)}.medium .tag{color:light-dark(#8a5000,#ffb95c)}footer{margin-top:2rem;opacity:.8}")
+    out.push("</style></head><body><h1>IgnoreProof report</h1><p>Project <code>${escape(project)}</code>. ${report.rules} rules, ${report.tested} hypothetical paths.</p><main>")
+    if report.findings.is_empty() { out.push("<p>No findings in the sampled paths.</p>") }
+    for f in report.findings {
+        let open = if f.severity == "high" { " open" } else { "" }
+        let subject = if f.path.is_empty() { f.source.clone() } else { f.path.clone() }
+        out.push("<details class=\"${escape(f.severity)}\"$open><summary><span class=\"tag\">${escape(f.severity)} ${escape(f.id)}</span><code>${escape(subject)}</code></summary><p>${escape(f.message)}</p>")
+        if f.line > 0 { out.push("<p>Rule: <code>${escape(f.source)}:${f.line}</code></p>") }
+        if !f.suggestion.is_empty() { out.push("<p>Suggested Docker rule:</p><pre><code>${escape(f.suggestion)}</code></pre>") }
+        out.push("</details>")
+    }
+    out.push("</main><footer>Sampled analysis, not a proof. A file in the build context is not necessarily in the final image.</footer></body></html>\n")
+    out
+}
+
+// Names can hold control bytes. Never let one reach a terminal.
+pub fn visible(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        let n = std.text.scalar_len(c)
+        // C1 controls are two bytes: C2 80 to C2 9F.
+        if c < 32 || c == 127 || (c == 194 && s.byte(i + 1) < 160) { out.push("?") } else { out.push(s[i..i + n]) }
+        i += n
+    }
+    out
+}
+
+priv fn paint(text: str, code: str, color: bool) -> str {
+    if !color { return text.clone() }
+    "\x1b[${code}m$text\x1b[0m"
+}
+
+priv fn tint(severity: str) -> str {
+    match severity { "high" => "31;1", "medium" => "33", _ => "36" }
+}
+
+/// Plain by default. Color never carries meaning on its own.
+pub fn text(report: core.Report, project: str, files: u64, color: bool, all: bool) -> str {
+    let out = "IgnoreProof\n\n  Project              ${visible(project)}\n  Configuration files  $files\n  Rules analyzed       ${report.rules}\n  Example paths        ${report.tested}\n\n"
+    let hidden: u64 = 0
+    let shown: u64 = 0
+    for f in report.findings {
+        // Informational notes are for tidying, so they wait behind --all.
+        if f.severity == "info" && !all {
+            hidden += 1
+            continue
+        }
+        shown += 1
+        let label = paint("${f.severity.clone()} ${f.id}", tint(f.severity), color)
+        out.push("$label  ${visible(if f.path.is_empty() { explain.title(f.id) } else { f.path.clone() })}\n")
+        out.push("  ${visible(f.message)}\n")
+        if f.line > 0 { out.push("  Rule: ${visible(f.source)}:${f.line}\n") }
+        if !f.suggestion.is_empty() { out.push("  Suggested Docker rule: ${visible(f.suggestion.replace("\n", "  then  "))}\n") }
+        out.push("\n")
+    }
+    if shown == 0 { out.push("No problems found in the sampled paths.\n") }
+    if hidden > 0 { out.push("$hidden informational notes hidden. Use --all to show them.\n") }
+    out.push("Sampled analysis, not a proof.\n")
+    out
+}

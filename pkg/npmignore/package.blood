@@ -1,0 +1,6 @@
+Package {
+    name: "npmignore"
+    caps: []
+    
+    deps: [Dep { name: "core" }, Dep { name: "gitignore" }, Dep { name: "patterns" }]
+}

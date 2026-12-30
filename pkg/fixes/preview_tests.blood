@@ -1,0 +1,12 @@
+namespace fixes
+
+test "preview adds only the resolved path and keeps other decisions" {
+    let git = gitignore.parse("secret.txt\n*.log", ".gitignore", "")
+    let corpus: Vec<str> = ["secret.txt", "app.log", "main.js"]
+    let plan = preview("dist\n", git, corpus)
+    assert plan.updated == "dist\nsecret.txt\n"
+    assert plan.resolved.len() == 1
+    assert plan.resolved[0] == "secret.txt"
+    assert plan.skipped.len() == 1
+    assert plan.skipped[0] == "app.log"
+}

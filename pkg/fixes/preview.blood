@@ -1,0 +1,102 @@
+namespace fixes
+
+/// An append-only proposal. Paths in skipped need human review.
+pub struct Plan {
+    pub updated: str
+    pub diff: str
+    pub resolved: Vec<str>
+    pub skipped: Vec<str>
+}
+
+// Generate literal rules only. Avoid control bytes, path traversal,
+// wildcard metacharacters, Docker control files and ambiguous whitespace.
+priv fn literal(path: str) -> bool {
+    if path.is_empty() || path.len() > 512 { return false }
+    for segment in path.split("/") {
+        if segment.is_empty() || segment.starts_with(" ") || segment.ends_with(" ") || segment.ends_with(".") {
+            return false
+        }
+        if segment == ".git" || segment.ends_with(".dockerignore") || segment == "Dockerfile" { return false }
+    }
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { continue }
+        if c != '.' && c != '-' && c != '_' && c != '/' && c != ' ' { return false }
+    }
+    true
+}
+
+// Generated witnesses can be fictional. Never turn a wildcard's arbitrary
+// expansion into a permanent policy change. Permit explicit literals and
+// a closed list of conventional environment filenames.
+priv fn eligible(path: str, rule: core.Rule) -> bool {
+    if rule.neg || rule.dir || !literal(path) { return false }
+    let exact = if rule.base.is_empty() { rule.pattern.clone() } else { "${rule.base}/${rule.pattern}" }
+    if exact == path { return true }
+    if rule.pattern != ".env*" && rule.pattern != ".env.*" { return false }
+    if rule.base.is_empty() {
+        return path == ".env" || path == ".env.local" || path == ".env.production" || path == ".env.staging"
+    }
+    false
+}
+
+priv fn prefix_collision(path: str, corpus: [str]) -> bool {
+    let prefix = "$path/"
+    for other in corpus {
+        if other.starts_with(prefix) { return true }
+    }
+    false
+}
+
+/// Retain all existing rules and bytes, including comments and line endings.
+/// Explicit Docker exceptions take precedence over any suggestions.
+pub fn preview(original: str, git: [core.Rule], corpus: [str]) -> Plan {
+    let before = dockerignore.parse(original, ".dockerignore")
+    let resolved: Vec<str> = []
+    let skipped: Vec<str> = []
+    let updated = original.clone()
+    let diff = ""
+    let eol = if original.contains("\r\n") { "\r\n" } else { "\n" }
+    let seen = Set.new<str>()
+    for path in corpus {
+        if !seen.insert(path.clone()) { continue }
+        let g = gitignore.decide(git, path)
+        if !g.ignored || g.index < 0 { continue }
+        let d = dockerignore.decide(before, path)
+        if d.ignored { continue }
+        if d.index >= 0 || resolved.len() >= 32 || !eligible(path, git[g.index.to_u64()]) || prefix_collision(path, corpus) {
+            skipped.push(path.clone())
+            continue
+        }
+        if !updated.is_empty() && !updated.ends_with("\n") { updated.push(eol) }
+        updated.push(path)
+        updated.push(eol)
+        diff.push("+ $path\n")
+        resolved.push(path.clone())
+    }
+    let plan = Plan { updated, diff, resolved, skipped }
+    if !plan.resolved.is_empty() && !verified(original, plan.updated, corpus, plan.resolved) {
+        let refused = plan.skipped.clone()
+        for path in plan.resolved { refused.push(path.clone()) }
+        return Plan { updated: original.clone(), diff: "", resolved: [], skipped: refused }
+    }
+    plan
+}
+
+// Validate every old decision and every new decision, including paths that
+// are deliberately tracked or explicitly re-included in the Docker context.
+priv fn verified(original: str, updated: str, corpus: [str], paths: [str]) -> bool {
+    let before = dockerignore.parse(original, ".dockerignore")
+    let after = dockerignore.parse(updated, ".dockerignore")
+    for path in corpus {
+        let was = dockerignore.decide(before, path)
+        let now = dockerignore.decide(after, path)
+        let changed = false
+        for item in paths {
+            if item == path { changed = true }
+        }
+        if changed && (was.ignored || !now.ignored) { return false }
+        if !changed && was.ignored != now.ignored { return false }
+    }
+    true
+}
